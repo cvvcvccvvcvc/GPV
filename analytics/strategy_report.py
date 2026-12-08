@@ -54,6 +54,8 @@ from analytics.io.calculation_identity import (
 )
 from analytics.io.performance import PerformanceProfile
 from analytics.io.root_lock import analytics_root_lock
+from analytics.reporting.clinical_filter_data import union_filter_data
+from analytics.analyses.basic_filtering import LONG_READ_STRATEGY
 from analytics.reporting.components import strategy_label
 from analytics.reporting.basic_filtering import build_basic_filtering_sections
 from analytics.reporting.conservation import build_clinvar_association_sections
@@ -737,6 +739,9 @@ def _build_report(
         )
 
     with performance.stage("Report sections"):
+        primary_genes = set().union(*(genes for s, genes in eligible_gene_ids_by_strategy.items() if s != LONG_READ_STRATEGY))
+        primary_keys = set().union(*(keys for (s, _), keys in validation.observed_by_strategy_type.items() if s != LONG_READ_STRATEGY))
+        union_data = union_filter_data(conservation_analysis.validation.cohort.variants, clinical_support, primary_genes, primary_keys)
         candidate_sections = build_variant_sections(variant_summary, strategy_stats)
         candidate_sections.extend(
             build_clinvar_gnomad_sections(variant_summary, strategy_stats_full)
@@ -787,7 +792,7 @@ def _build_report(
             (
                 "clinvar-association",
                 "ClinVar Association",
-                build_clinvar_association_sections(conservation_analysis),
+                build_clinvar_association_sections(conservation_analysis, union_data),
             ),
             (
                 "qc",

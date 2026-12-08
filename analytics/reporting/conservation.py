@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -18,6 +19,7 @@ from analytics.analyses.conservation_validation import (
 )
 from analytics.vep.consequences import (
     VALIDATION_CONSEQUENCE_OPTIONS as CONSEQUENCE_OPTIONS,
+    VALIDATION_CONSEQUENCE_BITS,
 )
 from .components import compact_figure, dataframe_records, format_int, strategy_label
 
@@ -281,10 +283,10 @@ def candidate_phylop_summary_figure(
     return fig
 
 
-def build_clinvar_association_sections(analysis: ConservationAnalysis) -> list[str]:
+def build_clinvar_association_sections(analysis: ConservationAnalysis, union_data: str) -> list[str]:
     return [
         "<h2>ClinVar Association</h2>",
-        clinvar_association_view(analysis.validation),
+        clinvar_association_view(analysis.validation, union_data=union_data),
     ]
 
 
@@ -292,9 +294,13 @@ def clinvar_association_view(
     validation: ConservationValidation,
     *,
     view_id: str = "clinvar-association",
+    union_data: str | None = None,
     strategy_labels: dict[str, str] | None = None,
 ) -> str:
-    display_labels = strategy_labels or {}
+    from analytics.analyses.basic_filtering import UNION_LABEL
+    from analytics.derivations.taxonomy import HUMAN_LINEAGE
+    from analytics.derivations.support import INDEL_CLEARANCE_MAX_BP
+    display_labels = {"union": UNION_LABEL, **(strategy_labels or {})}
     primary_frames = []
     mode_specs = [
         ("unadjusted", validation.unadjusted, "odds_ratio", "fisher_p", "fisher_q"),
@@ -305,6 +311,10 @@ def clinvar_association_view(
         frame = source.copy()
         if frame.empty:
             continue
+        if mode == "fixed" and not validation.fixed_bins.empty:
+            keys = ["strategy", "variant_type", "target_context", "consequence"]
+            counts = ["benign_observed", "pathogenic_observed", "benign_not_observed", "pathogenic_not_observed"]
+            frame = frame.merge(validation.fixed_bins.groupby(keys, as_index=False)[counts].sum(), on=keys, validate="one_to_one")
         frame["mode"] = mode
         frame["result_or"] = frame[odds_ratio]
         frame["result_p"] = frame[p_value]
@@ -317,6 +327,9 @@ def clinvar_association_view(
     strategies = validation.unadjusted["strategy"].drop_duplicates().astype(str).tolist()
     payload = {
         "viewId": view_id,
+        "unionData": union_data,
+        "bits": VALIDATION_CONSEQUENCE_BITS,
+        "lineage": [name for _, name in HUMAN_LINEAGE],
         "modes": [
             {"key": "unadjusted", "label": "Unadjusted"},
             {"key": "fixed", "label": "phyloP fixed bands"},
@@ -337,6 +350,8 @@ def clinvar_association_view(
         "continuousDetail": dataframe_records(validation.distributions),
     }
     payload_json = json.dumps(payload, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
+    model_script = Path(__file__).with_name("clinical_models.js").read_text()
+    controls_script = Path(__file__).with_name("clinical_selection.js").read_text()
     return f"""
     <div class="analysis-controls" id="{view_id}-controls">
       <label>Analysis<select data-role="mode"></select></label>
@@ -344,6 +359,16 @@ def clinvar_association_view(
       <label>Target context<select data-role="target-context"></select></label>
       <label>Consequence subset<select data-role="consequence"></select></label>
     </div>
+    <fieldset id="{view_id}-filters" class="analysis-controls" {"" if union_data else "hidden"}>
+      <legend>Filtered Union · support thresholds</legend>
+      <label>Minimum orthologs<input data-clinical="orth" type="number" min="0" step="1" value="3"></label>
+      <label>Minimum strategies<input data-clinical="strategies" type="number" min="0" step="1" value="2"></label>
+      <label>Supporting clade<select data-clinical="depth"></select></label>
+      <label>Indel exclusion radius (bp)<input data-clinical="radius" type="number" min="0" max="{INDEL_CLEARANCE_MAX_BP}" step="1" value="0"></label>
+    </fieldset>
+    <button id="{view_id}-calculate" type="button">Calculate</button>
+    <p id="{view_id}-selection" role="status">Choose the analysis and thresholds, then calculate.</p>
+    <div id="{view_id}-output" hidden>
     <div id="{view_id}-status" class="analysis-note" hidden></div>
     <div id="{view_id}-forest" class="analysis-plot"></div>
     <div id="{view_id}-results"></div>
@@ -351,7 +376,8 @@ def clinvar_association_view(
       <label>Inspect strategy<select data-role="strategy"></select></label>
     </div>
     <div id="{view_id}-detail-plot" class="analysis-plot"></div>
-    <div id="{view_id}-detail-table"></div>
+    <div id="{view_id}-detail-table"></div></div>
+    <script type="text/plain" id="{view_id}-model">{model_script}</script>
     <script>
     (() => {{
       const config = {payload_json};
@@ -421,15 +447,11 @@ def clinvar_association_view(
         }}
         return null;
       }};
-      const currentRows = () => config.primary.filter(matchesSelection);
+      let displayed = [];
+      const currentRows = () => displayed;
 
       function refreshConsequences() {{
-        const available = new Set(config.primary.filter(row =>
-          row.mode === modeSelect.value
-          && row.variant_type === variantSelect.value
-          && row.target_context === targetContextSelect.value
-          && row.status !== 'not_estimable'
-        ).map(row => row.consequence));
+        const available = new Set(config.consequences.map(item => item.key));
         const previous = consequenceSelect.value || 'all';
         consequenceSelect.replaceChildren();
         const options = config.consequences.filter(value => available.has(value.key));
@@ -447,8 +469,7 @@ def clinvar_association_view(
 
       function renderForest(rows) {{
         const plotted = rows.map(row => ({{row, x: plotValue(row)}}))
-          .filter(item => item.x !== null && finite(item.row.ci_low) && finite(item.row.ci_high))
-          .sort((left, right) => right.x - left.x);
+          .filter(item => item.x !== null && finite(item.row.ci_low) && finite(item.row.ci_high));
         const consequenceLabel = consequenceLabels[consequenceSelect.value] || 'No estimable subset';
         const title = `${{modeLabels[modeSelect.value]}}: ${{variantLabels[variantSelect.value]}}, ${{targetContextLabels[targetContextSelect.value]}}, ${{consequenceLabel}}`;
         const trace = {{
@@ -481,9 +502,22 @@ def clinvar_association_view(
       }}
 
       function renderResultsTable(rows) {{
-        const ordered = [...rows].sort((left, right) => (plotValue(right) || -1) - (plotValue(left) || -1));
-        const body = ordered.map(row => `<tr>${{cell(strategyLabels[row.strategy] || row.strategy)}}${{cell(effect(row))}}${{cell(tail(row.result_p, row.result_p_log))}}${{cell(tail(row.result_q, row.result_q_log))}}${{cell(count(row.usable_rows))}}${{cell(statusText(row))}}</tr>`).join('');
-        document.getElementById(config.viewId + '-results').innerHTML = `<table><thead><tr><th>Strategy</th><th>OR [95% CI]</th><th>p</th><th>FDR q</th><th>N</th><th>Status</th></tr></thead><tbody>${{body}}</tbody></table>`;
+        const ratio = (a,b) => b ? (100*a/b).toFixed(2)+'%' : 'NA';
+        const rawRows = rows.map(row => {{
+          const a=row.benign_observed, b=row.pathogenic_observed, B=a+row.benign_not_observed, P=b+row.pathogenic_not_observed;
+          return [strategyLabels[row.strategy] || row.strategy, effect(row), tail(row.result_p,row.result_p_log),
+            tail(row.result_q,row.result_q_log), count(row.usable_rows), count(a)+' / '+count(B),count(b)+' / '+count(P),
+            ratio(a,a+b),ratio(a,B),ratio(b,P),ratio(2*a,B+a+b),statusText(row)];
+        }});
+        const columns=['Strategy','OR [95% CI]','p','FDR q','N','B/LB found / eligible','P/LP found / eligible','Precision','B/LB recall','P/LP found','F1','Status'];
+        const unfiltered=rows.find(r=>r.strategy==='union'), filtered=rows.find(r=>r.strategy==='union_filtered');
+        const retained=(a,b)=>count(a)+' / '+count(b)+' ('+ratio(a,b)+')';
+        const change=unfiltered && filtered ? '<p><strong>After filtering the Union</strong> · B/LB retained '+
+          retained(filtered.benign_observed,unfiltered.benign_observed)+' · P/LP retained '+
+          retained(filtered.pathogenic_observed,unfiltered.pathogenic_observed)+'</p>' : '';
+        document.getElementById(config.viewId + '-results').innerHTML = change+'<div style="overflow-x:auto"><table><thead><tr>'+
+          columns.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+rawRows.map(r=>'<tr>'+r.map(cell).join('')+'</tr>').join('')+
+          '</tbody></table></div><p>For eligible ClinVar B/LB (B) and P/LP (P), b and p count retrieved alleles. Precision = b/(b+p), the B/LB share of labeled hits. B/LB recall = b/B. P/LP found = p/P. F1 = 2b/(B+b+p). Adjusted views use alleles with a phyloP score.</p>';
       }}
 
       function twoByTwoTable(row) {{
@@ -513,7 +547,7 @@ def clinvar_association_view(
         const traces = groups.map(([label, benignKey, pathogenicKey, color]) => {{
           const fractions = details.map(item => {{
             const denominator = Number(item[benignKey] || 0) + Number(item[pathogenicKey] || 0);
-            return denominator ? Number(item[benignKey]) / denominator : 0;
+            return denominator ? Number(item[benignKey]) / denominator : null;
           }});
           return {{
             type: 'bar', name: label, x: details.map(item => item.band_label), y: fractions,
@@ -591,13 +625,7 @@ def clinvar_association_view(
         else if (modeSelect.value === 'fixed') renderFixed(selected);
         else renderContinuous(selected);
       }}
-      [modeSelect, variantSelect, targetContextSelect].forEach(select => select.addEventListener('change', () => {{
-        refreshConsequences();
-        render();
-      }}));
-      [consequenceSelect, strategySelect].forEach(select => select.addEventListener('change', render));
-      refreshConsequences();
-      render();
+      {controls_script}
     }})();
     </script>
     """

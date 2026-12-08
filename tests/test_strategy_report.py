@@ -939,8 +939,10 @@ def test_clinvar_association_serializes_sparse_results_and_has_all_controls() ->
     assert "phyloP continuous" in html
     assert "Missense" in html
     assert "All target contexts" in html
-    assert "Infinity" not in html
-    assert "NaN" not in html
+    payload = json.JSONDecoder().raw_decode(html.split("const config = ",1)[1])[0]
+    assert payload["primary"][0]["result_or"] == "inf"
+    assert payload["primary"][0]["result_p"] is None
+    assert 'id="clinvar-association-output" hidden' in html
     assert 'id="custom-clinvar-controls"' in custom_html
     assert "Synthetic group" in custom_html
 

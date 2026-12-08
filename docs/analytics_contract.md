@@ -204,6 +204,24 @@ the complete union minus A's exclusive count. Pairwise unions must never be
 summed to derive the other-strategy union. No new evidence scan or scientific
 cache version is required for this presentation.
 
+### ClinVar Association
+
+The static report reveals results after Calculate. The four support thresholds
+apply only to the filtered Union. Both Union rows exclude the long-pseudoread
+map-ont strategy and use the same union of eligible target genes. Type, canonical
+target context and VEP consequence define the clinical background before testing
+retrieval. Any active rule uses the matching candidate context and consequence
+before taking the support maxima. Zero thresholds recover the unfiltered Union.
+Every eligible B/LB or P/LP allele remains in the denominator after selection.
+
+Precision, B/LB recall, P/LP retrieval and F1 use observed counts within the
+selected model cohort. The displayed BH family consists of estimable comparisons
+for the selected query; an identical filtered Union reuses its baseline result.
+A revised selection after first inspection is exploratory. The browser worker
+uses two-sided Fisher, fixed-band CMH or Firth logistic regression with a
+three-degree-of-freedom natural spline and profile-likelihood intervals. It
+aggregates identical score and observation rows before fitting the model.
+
 ### Firth Model Diagnostics
 
 Each continuous model retains its R warnings in the result reason. Models with
@@ -293,8 +311,7 @@ it does not calculate ClinVar associations, odds ratios, or threshold p-values.
 universe or strategy-support counts. Long-read-only alleles are absent; their
 support cannot pass a union threshold. Other calling strategies/contexts use
 any-member semantics and each normalized allele counts once. Individual and
-Compare all strategies views retain all strategies. This exclusion is scoped
-to Basic Filtering and its Candidate Profile lineage curves.
+Compare all strategies views retain all strategies. ClinVar Association uses the same primary Union.
 
 Context is assigned from canonical target features at the first affected
 normalized allele position, using the same context priority as the variant

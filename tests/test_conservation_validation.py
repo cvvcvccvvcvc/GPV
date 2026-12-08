@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -709,6 +710,16 @@ def test_firth_model_returns_profile_likelihood_result_when_r_is_available(tmp_p
     assert selected["ci_low"] > 1
     assert np.isfinite(selected["plr_p"])
     assert set(versions) == {"R", "logistf"}
+    # Browser refits must use the identical penalized model and profile intervals.
+    js = Path("analytics/reporting/clinical_models.js").read_text()
+    groups = [[x, int(o), int(y), int(1-y)] for x,o,y in zip(score, observed, benign)]
+    output = subprocess.run(["node", "-e", js + "\nconsole.log(JSON.stringify(ClinicalModels.firth(" +
+                             json.dumps(groups) + ")))"], check=True, text=True, capture_output=True)
+    fitted = json.loads(output.stdout)
+    assert fitted["status"] == "estimated"
+    for js_col, col in [("result_or","odds_ratio"),("ci_low","ci_low"),("ci_high","ci_high"),("result_p_log","plr_p_log")]:
+        assert fitted[js_col] == pytest.approx(selected[col], rel=2e-4)
+
 
 
 def universe_row(key: str, variant_type: str, ref: str, alt: str, terms: str) -> dict[str, str]:

@@ -9,6 +9,7 @@ import pandas as pd
 
 from analytics.io.performance import PerformanceProfile, profile_stage
 from analytics.io.run_inputs import AnalysisInputs
+from .basic_filtering import LONG_READ_STRATEGY, UNION_STRATEGY
 from .candidate_conservation import CandidateConservation, build_candidate_conservation
 from .conservation import DEFAULT_TRACK_NAMES, build_conservation_annotations, universe_rows
 from .conservation_validation import (
@@ -77,12 +78,18 @@ def build_conservation_analysis(
             target_features_tsv=inputs.target_features_tsvs,
             consequence_column=validation.consequence_column,
         )
+    primary = [strategy for strategy in strategies if strategy != LONG_READ_STRATEGY]
+    memberships = dict(validation.observed_by_strategy_type)
+    for variant_type in ("snv", "indel"):
+        memberships[UNION_STRATEGY, variant_type] = set().union(
+            *(memberships.get((strategy, variant_type), set()) for strategy in primary))
+    union_genes = set().union(*(eligible_gene_ids_by_strategy.get(s, set()) for s in primary))
     results = compute_conservation_validation(
         cohort=cohort,
-        observed_by_strategy_type=validation.observed_by_strategy_type,
-        strategies=strategies,
+        observed_by_strategy_type=memberships,
+        strategies=[*strategies, UNION_STRATEGY],
         analytics_dir=inputs.derived_dir,
-        eligible_gene_ids_by_strategy=eligible_gene_ids_by_strategy,
+        eligible_gene_ids_by_strategy={**eligible_gene_ids_by_strategy, UNION_STRATEGY: union_genes},
         firth_workers=firth_workers,
         performance_profile=performance_profile,
     )
