@@ -497,6 +497,7 @@ def test_continuous_model_exports_strategy_eligibility_mask(
         fitted["ci_low"] = 0.5
         fitted["ci_high"] = 2.0
         fitted["plr_p"] = 1.0
+        fitted["plr_p_log"] = 0.0
         fitted["status"] = "estimated"
         fitted["reason"] = ""
         return fitted, {"R": "test", "logistf": "test"}
@@ -615,6 +616,7 @@ def test_firth_runner_bounds_workers_and_disables_nested_blas_threads(
                 "ci_low": 0.5,
                 "ci_high": 2.0,
                 "plr_p": 1.0,
+                "plr_p_log": 0.0,
                 "status": "estimated",
                 "reason": "",
             }
@@ -775,3 +777,15 @@ def test_firth_script_preserves_nonconvergence_diagnostics(tmp_path: Path) -> No
     assert "iterations" in result["reason"]
     assert "confidence limits" in result["reason"]
     assert pd.isna(result["odds_ratio"]) and pd.isna(result["plr_p"])
+
+def test_extreme_associations_preserve_both_fisher_tails_and_log_bh():
+    from scipy.special import gammaln
+    from analytics.analyses.conservation_validation import add_grouped_bh
+    from analytics.analyses.statistics import fisher_log_probability, chi2_1_log_probability
+
+    expected = np.log(2) - gammaln(10001) + 2 * gammaln(5001)
+    assert fisher_log_probability(5000, 0, 0, 5000, 0.) == pytest.approx(expected)
+    assert chi2_1_log_probability(10000) < -5000
+    frame = pd.DataFrame({"family": ["a", "a"], "p": [0., 0.1], "p_log": [expected, np.log(.1)]})
+    add_grouped_bh(frame, "p", "q", ["family"])
+    assert frame.q_log.iloc[0] == pytest.approx(expected + np.log(2))

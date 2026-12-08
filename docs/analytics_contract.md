@@ -213,6 +213,12 @@ correction. Other warnings remain visible as `estimated_warning` alongside the
 usable estimate. Missing or duplicate model results are an error rather than
 silently leaving a pending result.
 
+Association tables preserve log probabilities through Benjamini–Hochberg correction
+within each selector family. The displayed scientific notation uses these logarithms
+even below floating-point range. Fisher retains its two-sided probability ordering,
+CMH uses the one-degree-of-freedom survival tail, and Firth uses the penalized
+likelihood-ratio test for the ALT-observation coefficient.
+
 ### Pathogenic ClinVar Hits
 
 Pathogenic and likely-pathogenic subtypes remain distinct in detail tables but

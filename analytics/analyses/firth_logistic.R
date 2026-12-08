@@ -60,12 +60,22 @@ fit_one <- function(spec) {
       exp(fit$ci.upper[[coefficient_index]]),
       fit$prob[[coefficient_index]]
     )
+    log_p <- log(values[[4]])
+    if (is.finite(values[[4]]) && values[[4]] < 1e-8) {
+      test <- withCallingHandlers(logistftest(fit, test = ~ ALT_observed),
+        warning = function(warning) {
+          model_warnings <<- c(model_warnings, clean_message(conditionMessage(warning)))
+          invokeRestart("muffleWarning")
+        })
+      statistic <- 2 * (test$loglik[["full"]] - test$loglik[["null"]])
+      log_p <- pchisq(max(0, statistic), df = 1, lower.tail = FALSE, log.p = TRUE)
+    }
     nonconverged <- any(grepl(
       "not converg|non.?converg|maximum number of iterations",
       model_warnings,
       ignore.case = TRUE
     ))
-    invalid <- any(!is.finite(values)) || any(values[1:3] <= 0) ||
+    invalid <- !is.finite(log_p) || any(!is.finite(values)) || any(values[1:3] <= 0) ||
       values[[2]] > values[[3]] || values[[4]] < 0 || values[[4]] > 1
     if (invalid) {
       model_warnings <- c(
@@ -79,7 +89,8 @@ fit_one <- function(spec) {
       odds_ratio = if (usable) values[[1]] else NA_real_,
       ci_low = if (usable) values[[2]] else NA_real_,
       ci_high = if (usable) values[[3]] else NA_real_,
-      plr_p = if (usable) values[[4]] else NA_real_,
+      plr_p = if (usable) exp(log_p) else NA_real_,
+      plr_p_log = if (usable) log_p else NA_real_,
       status = if (!usable) {
         "not_estimable"
       } else if (length(model_warnings)) {
@@ -97,6 +108,7 @@ fit_one <- function(spec) {
       ci_low = NA_real_,
       ci_high = NA_real_,
       plr_p = NA_real_,
+      plr_p_log = NA_real_,
       status = "not_estimable",
       reason = paste(
         c(

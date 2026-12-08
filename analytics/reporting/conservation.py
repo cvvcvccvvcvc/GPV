@@ -309,6 +309,9 @@ def clinvar_association_view(
         frame["result_or"] = frame[odds_ratio]
         frame["result_p"] = frame[p_value]
         frame["result_q"] = frame[q_value]
+        for column, target in [(p_value, "result_p_log"), (q_value, "result_q_log")]:
+            if column + "_log" in frame:
+                frame[target] = frame[column + "_log"]
         primary_frames.append(frame)
     primary = pd.concat(primary_frames, ignore_index=True) if primary_frames else pd.DataFrame()
     strategies = validation.unadjusted["strategy"].drop_duplicates().astype(str).tolist()
@@ -389,6 +392,14 @@ def clinvar_association_view(
         if (Math.abs(item) < 0.001 || Math.abs(item) >= 1000) return item.toExponential(2);
         return item.toPrecision(3);
       }};
+      const tail = (value, log) => {{
+        if (!finite(log)) return fmt(value);
+        if (log > Math.log(.001)) return fmt(Math.exp(log));
+        let exponent = Math.floor(log / Math.LN10);
+        let mantissa = Math.exp(log-exponent*Math.LN10).toFixed(2);
+        if (Number(mantissa) === 10) {{mantissa = '1.00'; exponent++;}}
+        return mantissa + 'e' + exponent;
+      }};
       const ci = row => finite(row?.ci_low) && finite(row?.ci_high) ? `${{fmt(row.ci_low)}}–${{fmt(row.ci_high)}}` : 'NA';
       const effect = row => `${{fmt(row?.result_or)}} [${{ci(row)}}]`;
       const cell = value => `<td>${{value}}</td>`;
@@ -451,7 +462,7 @@ def clinvar_association_view(
             arrayminus: plotted.map(item => item.x - Number(item.row.ci_low)),
           }},
           customdata: plotted.map(item => [
-            fmt(item.row.result_or), ci(item.row), fmt(item.row.result_p), fmt(item.row.result_q),
+            fmt(item.row.result_or), ci(item.row), tail(item.row.result_p, item.row.result_p_log), tail(item.row.result_q, item.row.result_q_log),
             count(item.row.usable_rows), statusText(item.row),
           ]),
           hovertemplate: '%{{y}}<br>OR: %{{customdata[0]}}<br>95% CI: %{{customdata[1]}}<br>p: %{{customdata[2]}}<br>FDR q: %{{customdata[3]}}<br>N: %{{customdata[4]}}<br>%{{customdata[5]}}<extra></extra>',
@@ -471,7 +482,7 @@ def clinvar_association_view(
 
       function renderResultsTable(rows) {{
         const ordered = [...rows].sort((left, right) => (plotValue(right) || -1) - (plotValue(left) || -1));
-        const body = ordered.map(row => `<tr>${{cell(strategyLabels[row.strategy] || row.strategy)}}${{cell(effect(row))}}${{cell(fmt(row.result_p))}}${{cell(fmt(row.result_q))}}${{cell(count(row.usable_rows))}}${{cell(statusText(row))}}</tr>`).join('');
+        const body = ordered.map(row => `<tr>${{cell(strategyLabels[row.strategy] || row.strategy)}}${{cell(effect(row))}}${{cell(tail(row.result_p, row.result_p_log))}}${{cell(tail(row.result_q, row.result_q_log))}}${{cell(count(row.usable_rows))}}${{cell(statusText(row))}}</tr>`).join('');
         document.getElementById(config.viewId + '-results').innerHTML = `<table><thead><tr><th>Strategy</th><th>OR [95% CI]</th><th>p</th><th>FDR q</th><th>N</th><th>Status</th></tr></thead><tbody>${{body}}</tbody></table>`;
       }}
 
@@ -521,7 +532,7 @@ def clinvar_association_view(
           const label = `${{item.band_label}} (${{item.band_range}})`;
           const observed = `${{count(item.benign_observed)}} / ${{count(item.pathogenic_observed)}}`;
           const notObserved = `${{count(item.benign_not_observed)}} / ${{count(item.pathogenic_not_observed)}}`;
-          return `<tr>${{cell(label)}}${{cell(count(item.row_count))}}${{cell(observed)}}${{cell(notObserved)}}${{cell(`${{fmt(item.odds_ratio)}} [${{ci(item)}}]`)}}${{cell(`${{fmt(item.fisher_p)}} / ${{fmt(item.fisher_q)}}`)}}${{cell(statusText(item))}}</tr>`;
+          return `<tr>${{cell(label)}}${{cell(count(item.row_count))}}${{cell(observed)}}${{cell(notObserved)}}${{cell(`${{fmt(item.odds_ratio)}} [${{ci(item)}}]`)}}${{cell(`${{tail(item.fisher_p, item.fisher_p_log)}} / ${{tail(item.fisher_q, item.fisher_q_log)}}`)}}${{cell(statusText(item))}}</tr>`;
         }}).join('');
         document.getElementById(config.viewId + '-detail-table').innerHTML = `<table><thead><tr><th>Band</th><th>N</th><th>Observed B/LB / P/LP</th><th>Not observed B/LB / P/LP</th><th>OR [95% CI]</th><th>p / FDR q</th><th>Status</th></tr></thead><tbody>${{body}}</tbody></table>`;
       }}

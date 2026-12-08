@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from scipy.stats import fisher_exact
+from scipy.special import log_ndtr, logsumexp
+from scipy.stats import fisher_exact, hypergeom
 from statsmodels.stats.contingency_tables import StratifiedTable
 
 
@@ -75,6 +76,25 @@ def odds_ratio_and_ci(a: int, b: int, c: int, d: int) -> tuple[float, float, flo
 
 def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
     return float(fisher_exact([[a, b], [c, d]], alternative="two-sided").pvalue)
+
+
+def fisher_log_probability(a: int, b: int, c: int, d: int, probability: float) -> float:
+    """Recover a two-sided Fisher tail when its ordinary probability underflows."""
+    if probability > 1e-300:
+        return math.log(probability)
+    population, successes, draws = a + b + c + d, a + c, a + b
+    low, high = max(0, draws - (population - successes)), min(successes, draws)
+    cutoff = hypergeom.logpmf(a, population, successes, draws) + 1e-10
+    total = -math.inf
+    for start in range(low, high + 1, 32768):
+        values = np.arange(start, min(start + 32768, high + 1))
+        mass = hypergeom.logpmf(values, population, successes, draws)
+        total = np.logaddexp(total, logsumexp(mass[mass <= cutoff]))
+    return min(0., float(total))
+
+
+def chi2_1_log_probability(statistic: float) -> float:
+    return float(math.log(2) + log_ndtr(-math.sqrt(max(statistic, 0.))))
 
 
 def enrichment_result(name: str, a: int, b: int, c: int, d: int) -> EnrichmentResult:

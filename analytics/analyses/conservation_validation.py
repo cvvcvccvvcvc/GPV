@@ -24,7 +24,9 @@ from analytics.vep.consequences import (
     validation_consequence_membership_mask as consequence_membership_mask,
     validation_consequence_memberships_text as consequence_memberships_text,
 )
-from .statistics import benjamini_hochberg, enrichment_result, mantel_haenszel_adjusted
+from .statistics import (
+    chi2_1_log_probability, enrichment_result, fisher_log_probability, mantel_haenszel_adjusted,
+)
 from .target_context import context_at, read_disjoint_contexts
 from genomics.variants import changed_target_position, parse_variant_key
 
@@ -32,7 +34,7 @@ from genomics.variants import changed_target_position, parse_variant_key
 SCORE_COLUMN = "phyloP100way"
 SPLINE_DF = 3
 MAX_DISTRIBUTION_BINS = 40
-CONTINUOUS_CACHE_VERSION = 1
+CONTINUOUS_CACHE_VERSION = 2
 CONTINUOUS_CACHE_DIRNAME = "continuous_firth"
 
 PHYLOP_BANDS = [
@@ -538,6 +540,7 @@ def fixed_adjusted_row(
         "ci_high": ci_high,
         "cmh_chi2": cmh_chi2,
         "cmh_p": cmh_p,
+        "cmh_p_log": chi2_1_log_probability(cmh_chi2) if math.isfinite(cmh_chi2) else float("nan"),
         "status": status or ("not_estimable" if reason else "estimated"),
         "reason": reason,
     }
@@ -622,6 +625,7 @@ def compute_continuous_firth(
                     "ci_low": float("nan"),
                     "ci_high": float("nan"),
                     "plr_p": float("nan"),
+                    "plr_p_log": float("nan"),
                     "status": "not_estimable" if reason else "pending",
                     "reason": reason,
                 }
@@ -672,7 +676,7 @@ def compute_continuous_firth(
             fitted_row = fitted_by_id.get(str(row["analysis_id"]))
             if fitted_row is None:
                 continue
-            for column in ["odds_ratio", "ci_low", "ci_high", "plr_p", "status", "reason"]:
+            for column in ["odds_ratio", "ci_low", "ci_high", "plr_p", "plr_p_log", "status", "reason"]:
                 results.at[index, column] = fitted_row.get(column, results.at[index, column])
 
     add_grouped_bh(
@@ -951,8 +955,26 @@ def add_grouped_bh(
         frame[q_column] = pd.Series(dtype=float)
         return
     frame[q_column] = float("nan")
-    for _group, indices in frame.groupby(group_columns, sort=False).groups.items():
-        frame.loc[indices, q_column] = benjamini_hochberg(frame.loc[indices, p_column].tolist())
+    log_p = p_column + "_log"
+    log_q = q_column + "_log"
+    if log_p not in frame:
+        with np.errstate(divide="ignore"):
+            frame[log_p] = np.log(frame[p_column].astype(float))
+    if p_column == "fisher_p":
+        for index, row in frame.loc[frame[p_column].le(1e-300)].iterrows():
+            cells = [int(row[k]) for k in ("benign_observed", "pathogenic_observed", "benign_not_observed", "pathogenic_not_observed")]
+            frame.at[index, log_p] = fisher_log_probability(*cells, row[p_column])
+    frame[log_q] = float("nan")
+    # Keep ordinary-probability columns for numeric consumers, and the complete tails in log space.
+    for _, indices in frame.groupby(group_columns, sort=False).groups.items():
+        values = frame.loc[indices, log_p].dropna().sort_values()
+        if values.empty:
+            continue
+        adjusted = values.to_numpy() + np.log(len(values) / np.arange(1, len(values) + 1))
+        adjusted = np.minimum(0., np.minimum.accumulate(adjusted[::-1])[::-1])
+        frame.loc[values.index, log_q] = adjusted
+        frame.loc[values.index, q_column] = np.exp(adjusted)
+        frame.loc[values.index, p_column] = np.exp(values)
 
 
 def run_firth_models(
@@ -1031,6 +1053,7 @@ def run_firth_models(
             "ci_low",
             "ci_high",
             "plr_p",
+            "plr_p_log",
             "status",
             "reason",
         }
@@ -1044,7 +1067,7 @@ def run_firth_models(
             ["estimated", "estimated_warning", "not_estimable"]
         ).all():
             raise ValueError("Firth output contains an unknown model status")
-        for column in ["odds_ratio", "ci_low", "ci_high", "plr_p"]:
+        for column in ["odds_ratio", "ci_low", "ci_high", "plr_p", "plr_p_log"]:
             fitted[column] = pd.to_numeric(fitted[column], errors="coerce")
         versions_frame = pd.read_csv(versions_path, sep="\t", keep_default_na=False)
         versions = dict(zip(versions_frame["component"], versions_frame["version"]))
