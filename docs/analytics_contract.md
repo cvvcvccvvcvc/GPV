@@ -317,6 +317,15 @@ Its separate ortholog curve counts distinct selected NCBI ortholog Gene IDs
 across target genes, before alignment and independently of strategy; it does
 not count species, alignment rows, or sum duplicate gene-context observations.
 
+The combined filter explorer applies all four thresholds on a finite grid.
+It follows the original explorer's independent allele maxima within the
+selected context/consequence. Distinct supporters or strategies may supply
+different maxima. The zero-threshold point is the cohort baseline. Exact
+joint counts are aggregated by genomic block before cumulative summation.
+The Pareto frontier maximizes retention and gnomAD overlap among successful
+lookups. Tied settings remain selectable. A minimum retention target chooses
+the highest gnomAD fraction, breaking ties by greater retention.
+
 Retention's fixed denominator is all candidate alleles in the selected cohort
 for that strategy. Its numerator includes failed gnomAD lookups. The gnomAD
 fraction is found / (found + not found) among retained alleles; failed lookups

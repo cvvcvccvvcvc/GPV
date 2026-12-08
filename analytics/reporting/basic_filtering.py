@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from analytics.analyses.basic_filtering import (
     BasicFilteringAnalysis,
@@ -17,7 +18,8 @@ from .components import dataframe_records, strategy_label
 
 
 def build_basic_filtering_sections(analysis: BasicFilteringAnalysis) -> list[str]:
-    return ["<h2>Basic Filtering</h2>", basic_filtering_view(analysis)]
+    return ["<h2>Basic Filtering</h2>", "<h3>Individual filters</h3>", basic_filtering_view(analysis),
+            joint_filter_view(analysis)]
 
 
 def basic_filtering_view(analysis: BasicFilteringAnalysis) -> str:
@@ -136,3 +138,23 @@ def basic_filtering_view(analysis: BasicFilteringAnalysis) -> str:
     })();</script>
     """
     )
+
+def joint_filter_view(analysis: BasicFilteringAnalysis) -> str:
+    payload = json.dumps({**analysis.joint, "lineage": [name for _, name in HUMAN_LINEAGE]}, separators=(",", ":"), allow_nan=False)
+    return """
+    <section id="joint-filters"><h3>Combined filters</h3>
+      <p>Each point represents settings on the threshold grid. The frontier maximizes both candidate retention
+      and the fraction found in gnomAD among successful lookups. Click a point to apply its thresholds.</p>
+      <div class="analysis-controls"><label>Strategy<select data-joint="strategy"></select></label>
+      <label>Variant type<select data-joint="type"></select></label>
+      <label>Target context<select data-joint="context"></select></label>
+      <label>Consequence (VEP)<select data-joint="consequence"></select></label></div>
+      <div class="analysis-controls" data-joint="thresholds"></div>
+      <p data-joint="summary" role="status"></p><div data-joint="plot" class="analysis-plot"></div>
+      <div class="analysis-controls"><label>Minimum retained (%)<input type="number" min="0" max="100"
+        step="any" value="10" data-joint="floor"></label>
+        <button type="button" data-joint="best">Apply best gnomAD fraction</button>
+        <label>Setting at selected point<select data-joint="ties"></select></label></div>
+    </section>
+    <script type="application/json" id="joint-grid">""" + payload + """</script>
+    <script>""" + Path(__file__).with_name("joint_filters.js").read_text() + "</script>"

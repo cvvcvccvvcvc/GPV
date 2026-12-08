@@ -8,7 +8,7 @@ import json
 import tempfile
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import duckdb
@@ -29,6 +29,7 @@ from analytics.vep.consequences import (
     VALIDATION_CONSEQUENCE_OPTIONS as CONSEQUENCE_OPTIONS,
     VALIDATION_CONSEQUENCE_TERMS,
 )
+from .joint_filters import JointFilterGrid
 from .variant_summary_aggregation import _common_prefix_sql, _register_reference_tables
 
 CANDIDATE_CONSEQUENCE_OPTIONS = (*CONSEQUENCE_OPTIONS, ("not_annotated", "Not annotated"))
@@ -65,6 +66,7 @@ class BasicFilteringAnalysis:
     score_manifest_path: Path | None
     candidate_curves: pd.DataFrame
     cache_hit: bool = False
+    joint: dict = field(default_factory=dict)
 
 
 def build_basic_filtering_analysis(
@@ -81,6 +83,7 @@ def build_basic_filtering_analysis(
 ) -> BasicFilteringAnalysis:
     """Build context-specific candidate-retention and gnomAD threshold curves."""
 
+    grid = JointFilterGrid(len(strategies))
     if cache_policy == "keep":
         score_path, manifest_path, cache_hit = build_or_load_filter_score_store(
             variant_annotations_source=variant_annotations_source,
@@ -90,12 +93,12 @@ def build_basic_filtering_analysis(
             strategies=strategies,
             genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
         )
-        histograms = read_filter_score_histograms(score_path)
+        histograms = read_filter_score_histograms(score_path, grid=grid)
     elif cache_policy == "discard":
         histograms = _stream_filter_data(
             variant_annotations_source=variant_annotations_source,
             variant_strategy_support_tsv=variant_strategy_support_tsv,
-            filter_support_source=filter_support_source, annotation_failures_tsv=annotation_failures_tsv,
+            filter_support_source=filter_support_source, annotation_failures_tsv=annotation_failures_tsv, grid=grid,
             analytics_dir=analytics_dir, genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
         )
         score_path = manifest_path = None
@@ -108,11 +111,12 @@ def build_basic_filtering_analysis(
         manifest_path,
         candidate_curves,
         cache_hit,
+        grid.payload(),
     )
 
 
 def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_tsv,
-                        filter_support_source, annotation_failures_tsv, analytics_dir, genes_tsv, target_features_tsv):
+                        filter_support_source, annotation_failures_tsv, analytics_dir, genes_tsv, target_features_tsv, grid=None):
     source, support_columns = _resolve_filter_sources(
         variant_annotations_source, variant_strategy_support_tsv,
     )
@@ -142,7 +146,7 @@ def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_
                 temp_dir=Path(temporary), prepared_support=support,
                 genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
             ) as connection:
-                histograms.append(_filter_score_histograms(connection, "filter_scores"))
+                histograms.append(_filter_score_histograms(connection, "filter_scores", grid=grid))
     if not histograms:
         return pd.DataFrame()
     histogram = pd.concat(histograms, ignore_index=True)
@@ -405,28 +409,34 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
         yield connection
 
 
-def read_filter_score_histograms(score_path: Path) -> pd.DataFrame:
+def read_filter_score_histograms(score_path: Path, *, grid=None) -> pd.DataFrame:
     with duckdb.connect() as connection:
         thread_count = available_cpu_count()
         connection.execute(f"SET threads={thread_count}")
         configure_duckdb_memory(connection, thread_count)
-        return _filter_score_histograms(connection, f"read_parquet({sql_string(score_path)})")
+        return _filter_score_histograms(connection, f"read_parquet({sql_string(score_path)})", grid=grid)
 
 
-def _filter_score_histograms(connection, relation: str) -> pd.DataFrame:
+def _filter_score_histograms(connection, relation: str, *, grid=None) -> pd.DataFrame:
     # Union membership and support both exclude the long-read strategy, before
     # thresholds or context/consequence reductions. Individual views retain it.
     metrics = ", ".join(f"({sql_string(key)}, {column})" for key, _label, column in FILTER_OPTIONS)
-    return connection.execute(
-        f"WITH individual AS MATERIALIZED (SELECT * FROM {relation}), "
+    connection.execute(
+        f"CREATE TEMP TABLE score_histogram AS WITH individual AS MATERIALIZED (SELECT * FROM {relation}), "
         "combined AS (SELECT variant_key, 'union' AS strategy, variant_type, gnomad_status, target_context, consequence, "
         "max(ortholog_support) AS ortholog_support, max(primary_strategy_support) AS strategy_support, "
         "max(taxonomy_depth) AS taxonomy_depth, max(snv_indel_clearance_bp) AS snv_indel_clearance_bp FROM individual "
         f"WHERE strategy <> {sql_string(LONG_READ_STRATEGY)} "
         "GROUP BY variant_key, variant_type, gnomad_status, target_context, consequence), "
         "scores AS (SELECT * EXCLUDE (primary_strategy_support) FROM individual UNION ALL SELECT * FROM combined) "
-        "SELECT strategy, variant_type, target_context, consequence, filter_key, score, gnomad_status, count(*) AS variant_count "
-        f"FROM scores, LATERAL (VALUES {metrics}) AS metric(filter_key, score) "
+        "SELECT * EXCLUDE (variant_key), count(*) AS variant_count FROM scores GROUP BY ALL"
+    )
+    if grid is not None:
+        grid.add(connection)
+    return connection.execute(
+        "SELECT strategy, variant_type, target_context, consequence, filter_key, score, gnomad_status, "
+        "sum(variant_count)::BIGINT AS variant_count "
+        f"FROM score_histogram, LATERAL (VALUES {metrics}) AS metric(filter_key, score) "
         "WHERE filter_key <> 'indel_clearance' OR variant_type = 'snv' "
         "GROUP BY ALL"
     ).fetchdf()

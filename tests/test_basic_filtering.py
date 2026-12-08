@@ -295,6 +295,21 @@ def test_taxonomy_and_union_exclude_long_reads_before_reducing_support(tmp_path,
     result = build_basic_filtering_analysis(**kwargs)
     streamed = build_basic_filtering_analysis(**kwargs, cache_policy='discard')
     pd.testing.assert_frame_equal(result.candidate_curves, streamed.candidate_curves)
+    import base64
+    import numpy as np
+    assert streamed.joint == result.joint
+    axes = result.joint["axes"]
+    def cube(kind):
+        packed = result.joint["cohorts"][f"union|{kind}|all|all"]
+        shape = [len(axis) for axis in axes]
+        if kind == "indel":
+            shape[3] = 1
+        return np.frombuffer(gzip.decompress(base64.b64decode(packed)), "<f8").reshape(*shape, 3)
+    snvs = cube("snv")
+    assert snvs[0, 0, 0, 0].tolist() == [1, 0, 1]
+    assert snvs[2, 1, depth["Mammalia"], -1].tolist() == [1, 0, 0]
+    assert not snvs[:, 2].any()
+    assert cube("indel")[axes[0].index(20), 2, depth["Homininae"], 0].tolist() == [0, 1, 0]
     curves = result.candidate_curves
     assert set(curves.filter_key) == {'ortholog','strategy','taxonomy','indel_clearance'}
     def curve(metric='taxonomy', strategy='union', kind='snv', consequence='all'):
