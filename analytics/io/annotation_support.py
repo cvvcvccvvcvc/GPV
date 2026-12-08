@@ -39,8 +39,8 @@ from analytics.io.variant_source import (
 from genomics.variants import parse_variant_key, variant_aggregate_key
 
 
-CACHE_SCHEMA_VERSION = 9
-PARTITION_CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 10
+PARTITION_CACHE_SCHEMA_VERSION = 5
 CACHE_DIRNAME = "annotation_support"
 VARIANT_SUPPORT_FILENAME = "variant_strategy_support.tsv.gz"
 EVENTS_FILENAME = "alignment_events.tsv.gz"

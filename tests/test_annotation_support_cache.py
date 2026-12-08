@@ -424,6 +424,10 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         {
             "variant_key": "1:102:A>G",
             "snv_indel_clearance_bp": "2",
+            "nearest_indel_distance_bp": "3",
+            "nearest_indel_target_start0": "5",
+            "nearest_indel_target_end0": "6",
+            "nearest_indel_ortholog_gene_id": "o1",
             "gene_id": "1",
             "strategy": "s1",
             "alt_support_row_count": "3",
@@ -433,6 +437,10 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         {
             "variant_key": "1:103:C>T",
             "snv_indel_clearance_bp": "1",
+            "nearest_indel_distance_bp": "2",
+            "nearest_indel_target_start0": "5",
+            "nearest_indel_target_end0": "6",
+            "nearest_indel_ortholog_gene_id": "o1",
             "gene_id": "1",
             "strategy": "s1",
             "alt_support_row_count": "1",
@@ -442,6 +450,10 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         {
             "variant_key": "1:104:G>A",
             "snv_indel_clearance_bp": "500",
+            "nearest_indel_distance_bp": "1",
+            "nearest_indel_target_start0": "5",
+            "nearest_indel_target_end0": "6",
+            "nearest_indel_ortholog_gene_id": "o2",
             "gene_id": "1",
             "strategy": "s1",
             "alt_support_row_count": "2",
@@ -451,6 +463,10 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         {
             "variant_key": "1:105:AA>A",
             "snv_indel_clearance_bp": "",
+            "nearest_indel_distance_bp": "",
+            "nearest_indel_target_start0": "",
+            "nearest_indel_target_end0": "",
+            "nearest_indel_ortholog_gene_id": "",
             "gene_id": "1",
             "strategy": "s1",
             "alt_support_row_count": "4",

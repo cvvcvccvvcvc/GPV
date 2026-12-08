@@ -116,6 +116,7 @@ def build_pathogenic_qc_sections(analysis: PathogenicVariantAnalysis) -> list[st
         '<p id="pathogenic-qc-selection" role="status" aria-live="polite">All P/LP alleles</p>',
         '<div class="pathogenic-actions"><button type="button" id="pathogenic-edit-filters">Edit filters in Pathogenic ClinVar Hits</button><button type="button" data-pathogenic-reset>Reset filters</button></div>',
         f'<p><a download href="../derived/{quote(analysis.variants_path.name)}">Download complete P/LP TSV (all variants, unfiltered)</a></p>',
+        '<p><a download href="../derived/pathogenic_clinvar_support.csv">Download complete P/LP evidence CSV (one row per allele, gene and strategy)</a></p>',
         pathogenic_variant_table_html(analysis.variants),
     ]
 

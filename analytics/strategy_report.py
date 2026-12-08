@@ -12,6 +12,7 @@ import pandas as pd
 
 from analytics.analyses.clinvar_validation import build_validation, build_or_load_clinvar_universe
 from analytics.analyses.basic_filtering import build_basic_filtering_analysis
+from analytics.analyses.clinical_support import clinical_support_rows, write_pathogenic_csv
 from analytics.analyses.conservation_analysis import (
     alignment_gene_ids_by_strategy,
     build_conservation_analysis,
@@ -629,6 +630,11 @@ def _build_report(
             performance_profile=performance,
         )
 
+    with performance.stage("Clinical allele support"):
+        clinical_keys = pd.concat([validation.universe.variant_key, variant_summary.pathogenic_rows.get(
+            "variant_key", pd.Series(dtype=str))], ignore_index=True)
+        clinical_support = clinical_support_rows(inputs, clinical_keys)
+
     print("Computing conservation-adjusted ClinVar validation...")
     eligible_gene_ids_by_strategy = alignment_gene_ids_by_strategy(cov)
     with performance.stage("Conservation-adjusted validation"):
@@ -655,6 +661,7 @@ def _build_report(
             eligible_gene_ids_by_strategy=eligible_gene_ids_by_strategy,
             analytics_dir=analytics_dir,
         )
+        write_pathogenic_csv(pathogenic_analysis.variants, clinical_support, analytics_dir / "pathogenic_clinvar_support.csv")
         timing["metrics"] = {
             "variants": int(len(pathogenic_analysis.variants)),
             "conditions": int(

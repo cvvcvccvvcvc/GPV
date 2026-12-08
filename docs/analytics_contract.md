@@ -241,7 +241,15 @@ when this retained relation changes; incompatible cached summaries are rebuilt.
 
 QC owns the complete paginated `Variant details` table. Its selection is shared
 with this tab, with a visible filter description, reset and return link. The
-TSV download always contains the complete unfiltered P/LP set. Alleles without
+TSV download always contains the complete unfiltered P/LP set.
+QC also exports `pathogenic_clinvar_support.csv` with one row per allele, gene
+and calling strategy, including long-read-only alleles. Union support columns
+exclude map-ont. The 3/2 flag uses at least three orthologs in one context and
+two calling strategies. The nearest raw indel across SNV supporters includes
+its ortholog and zero-based half-open target interval (an insertion is a boundary).
+This uncapped minimum distance and the maximum passing radius across supporters
+describe different observations. Empty indel coordinates mean unavailable or
+inapplicable. Alleles without
 named conditions remain in denominators; an empty selection has undefined
 fractions, not zero fractions.
 

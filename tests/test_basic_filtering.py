@@ -383,3 +383,34 @@ def test_indel_radius_curve_scopes_support_and_keeps_zero_baseline(tmp_path, ref
     _write_gzip(support, support_rows, list(support_rows[0]))
     with pytest.raises(ValueError, match='invalid filter scores'):
         build_basic_filtering_analysis(**kwargs, cache_policy='discard')
+
+
+def test_clinical_support_csv_preserves_gene_strategy_evidence(tmp_path, references):
+    from types import SimpleNamespace
+    from analytics.analyses.basic_filtering import LONG_READ_STRATEGY
+    from analytics.analyses.clinical_support import clinical_support_rows, write_pathogenic_csv
+
+    annotations, support, failures = [tmp_path / name for name in ("a.gz", "s.gz", "f.gz")]
+    keys = ["1:10:A>G", "1:15:C>T"]
+    rows = [dict(variant_key=k, gene_id="1", event_type="snv", lookup_status="ok", gnomad_af="",
+                 vep_status="ok", vep_consequence_terms="missense_variant", vep_primary_consequence="missense_variant",
+                 vep_transcript_id="t1", vep_mane_select="yes") for k in keys]
+    _write_gzip(annotations, rows, list(rows[0]))
+    rows = [dict(variant_key=k, gene_id="1", strategy=s, alt_support_ortholog_count=o, alt_support_row_count=o,
+                 human_lineage_depth=2, snv_indel_clearance_bp=500, nearest_indel_distance_bp=4,
+                 nearest_indel_target_start0=7, nearest_indel_target_end0=7, nearest_indel_ortholog_gene_id="o")
+            for k, s, o in [(keys[0],"s1",3), (keys[0],"s2",1), (keys[1], LONG_READ_STRATEGY,12)]]
+    _write_gzip(support, rows, list(rows[0]))
+    _write_gzip(failures, [], ["source","scope","chrom","start","end"])
+    inputs = SimpleNamespace(variant_annotation_sources=[annotations], variant_strategy_support_tsvs=[support],
+                             source_runs=[SimpleNamespace(prepared_cache_dir=None)], genes_tsvs=[references["genes_tsv"]],
+                             target_features_tsvs=[references["target_features_tsv"]], annotation_failure_tsvs=[failures])
+    variants = pd.DataFrame({"variant_key":keys,"pathogenic_subtype":["P","LP"]})
+    evidence = clinical_support_rows(inputs, variants.variant_key)
+    output = tmp_path / "cases.csv"
+    write_pathogenic_csv(variants, evidence, output)
+    data = pd.read_csv(output)
+    assert data.union_pass_3_2.tolist() == [True, True, False]
+    assert data.nearest_indel_type.tolist() == ["insertion"] * 3
+    assert data.target_context.tolist() == ["cds"] * 3
+    assert data.groupby("variant_key").strategy.nunique().tolist() == [2,1]

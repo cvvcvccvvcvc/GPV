@@ -283,6 +283,12 @@ def _build_filter_score_store(
         temporary_path.unlink(missing_ok=True)
 
 
+def candidate_position_sql() -> str:
+    ref = "split_part(split_part(a.variant_key, ':', 3), '>', 1)"
+    alt = "split_part(split_part(a.variant_key, ':', 3), '>', 2)"
+    return f"try_cast(split_part(a.variant_key, ':', 2) AS BIGINT) - g.gene_begin + ({_common_prefix_sql(ref, alt)})"
+
+
 @contextmanager
 def _filter_score_connection(*, source, support_path, support_columns, annotation_failures_tsv,
                              temp_dir, genes_tsv, target_features_tsv, prepared_support=None):
@@ -360,9 +366,7 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
         ).fetchone()[0]
         if missing_genes:
             raise ValueError(f"Variant annotations contain {missing_genes} contexts absent from target genes")
-        ref = "split_part(split_part(a.variant_key, ':', 3), '>', 1)"
-        alt = "split_part(split_part(a.variant_key, ':', 3), '>', 2)"
-        position = f"try_cast(split_part(a.variant_key, ':', 2) AS BIGINT) - g.gene_begin + ({_common_prefix_sql(ref, alt)})"
+        position = candidate_position_sql()
         terms = "string_split(coalesce(a.vep_consequence_terms, ''), '|')"
         memberships = [
             f"({sql_string(key)}, a.vep_status = 'ok' AND list_has_any({terms}, "
