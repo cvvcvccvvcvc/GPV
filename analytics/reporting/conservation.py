@@ -362,9 +362,9 @@ def clinvar_association_view(
     <fieldset id="{view_id}-filters" class="analysis-controls" {"" if union_data else "hidden"}>
       <legend>Filtered Union · support thresholds</legend>
       <label>Minimum orthologs<input data-clinical="orth" type="number" min="0" step="1" value="3"></label>
-      <label>Minimum strategies<input data-clinical="strategies" type="number" min="0" step="1" value="2"></label>
+      <label>Minimum qualifying strategies<input data-clinical="strategies" type="number" min="0" step="1" value="2"></label>
       <label>Supporting clade<select data-clinical="depth"></select></label>
-      <label>Indel exclusion radius (bp)<input data-clinical="radius" type="number" min="0" max="{INDEL_CLEARANCE_MAX_BP}" step="1" value="0"></label>
+      <label>Indel exclusion radius (bp)<input data-clinical="radius" type="number" min="0" max="{INDEL_CLEARANCE_MAX_BP}" step="1" value="0" title="SNV supporters must be farther away than the radius. 0 disables this filter."></label>
     </fieldset>
     <button id="{view_id}-calculate" type="button">Calculate</button>
     <p id="{view_id}-selection" role="status">Choose the analysis and thresholds, then calculate.</p>

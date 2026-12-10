@@ -22,6 +22,7 @@ VARIANT_STRATEGY_SUPPORT_FIELDS = [
     "nearest_indel_target_start0",
     "nearest_indel_target_end0",
     "nearest_indel_ortholog_gene_id",
+    "ortholog_support_profile",
 ]
 EVENT_ORTHOLOG_SUPPORT_FIELDS = [
     "event_group_id",
@@ -38,6 +39,8 @@ class StrategySupport:
     ortholog_count: int = 0
     snv_indel_clearance_bp: int | None = None
     nearest_indel: tuple[int, int, int, str] | None = None
+    taxonomy_depth: int = 0
+    profile: str = ""
 
 
 class ExactSupportSpool:
@@ -90,6 +93,7 @@ class ExactSupportSpool:
         strategy: str,
         support_rows: Iterable[Mapping[str, str]],
         snv_position: int | None,
+        taxonomy_profiles: Mapping,
     ) -> None:
         if variant_context_id < 1:
             raise ValueError("Exact support requires a positive variant_context_id")
@@ -107,9 +111,13 @@ class ExactSupportSpool:
                 "exact support_row_count",
             )
             ortholog_id = self._ortholog_id(gene_id, ortholog_gene_id)
+            tax_id = str(row.get("tax_id") or "")
+            if tax_id not in taxonomy_profiles:
+                raise ValueError(f"Exact ortholog support references unknown tax_id: {tax_id!r}")
+            depth = taxonomy_profiles[tax_id].human_lineage_depth
             self.handle.write(
                 f"{variant_context_id}\t{strategy_id}\t{ortholog_id}\t"
-                f"{support_row_count}\t{'' if snv_position is None else snv_position}\n"
+                f"{support_row_count}\t{'' if snv_position is None else snv_position}\t{depth}\n"
             )
             self.input_edge_count += 1
 
@@ -214,6 +222,7 @@ def aggregate_exact_support(
                 strategy_id,
                 ortholog_id,
                 MIN(snv_position) AS snv_position,
+                MAX(taxonomy_depth) AS taxonomy_depth,
                 CAST(SUM(support_row_count) AS UBIGINT) AS support_row_count
             FROM read_csv(
                 {_sql_string(spool.path)},
@@ -225,7 +234,8 @@ def aggregate_exact_support(
                     'strategy_id': 'UINTEGER',
                     'ortholog_id': 'UBIGINT',
                     'support_row_count': 'UBIGINT',
-                    'snv_position': 'BIGINT'
+                    'snv_position': 'BIGINT',
+                    'taxonomy_depth': 'UTINYINT'
                 }}
             )
             GROUP BY variant_context_id, strategy_id, ortholog_id
@@ -235,20 +245,19 @@ def aggregate_exact_support(
         ortholog_names = {number: gene for (_, gene), number in spool.ortholog_ids.items()}
         cursor = connection.execute(
             """
-            SELECT
-                s.variant_context_id,
-                s.strategy_id,
-                COUNT(*) AS ortholog_count,
-                SUM(s.support_row_count) AS row_count,
-                MAX(c.clearance_bp) AS clearance_bp, first(c.nearest) AS nearest
-            FROM exact_support s
-            LEFT JOIN indel_clearance c USING (variant_context_id, strategy_id)
-            GROUP BY s.variant_context_id, s.strategy_id
-            ORDER BY s.variant_context_id, s.strategy_id
+            SELECT variant_context_id, strategy_id,
+                sum(ortholog_count) AS ortholog_count, sum(row_count) AS row_count,
+                max(clearance_bp) AS clearance_bp, min(nearest) AS nearest,
+                max(taxonomy_depth) AS taxonomy_depth,
+                string_agg(format('{}:{}:{}', taxonomy_depth, coalesce(clearance_bp, 0), ortholog_count),
+                           ';' ORDER BY taxonomy_depth, clearance_bp) AS profile
+            FROM support_bins
+            GROUP BY variant_context_id, strategy_id
+            ORDER BY variant_context_id, strategy_id
             """
         )
         while batch := cursor.fetchmany(100_000):
-            for variant_context_id, strategy_id, ortholog_count, row_count, clearance, nearest in batch:
+            for variant_context_id, strategy_id, ortholog_count, row_count, clearance, nearest, depth, profile in batch:
                 variant_index = int(variant_context_id)
                 if variant_index >= len(aggregates_by_id):
                     raise ValueError(f"Unknown variant_context_id: {variant_index}")
@@ -269,6 +278,8 @@ def aggregate_exact_support(
                     )
                 support_by_strategy[strategy] = StrategySupport(
                     row_count=int(row_count),
+                    taxonomy_depth=int(depth),
+                    profile=profile,
                     ortholog_count=int(ortholog_count),
                     snv_indel_clearance_bp=None if clearance is None else int(clearance),
                     nearest_indel=(nearest["distance"], nearest["start0"], nearest["end0"],
@@ -288,13 +299,13 @@ def aggregate_exact_support(
         )
     finally:
         connection.execute("DROP TABLE IF EXISTS exact_support")
-        connection.execute("DROP TABLE IF EXISTS indel_clearance")
+        connection.execute("DROP TABLE IF EXISTS support_bins")
         spool.path.unlink(missing_ok=True)
         spool.indel_path.unlink(missing_ok=True)
 
 
 def _aggregate_indel_clearance(connection, spool: ExactSupportSpool) -> None:
-    """Maximum indel-free radius across exact supporters, bounded for the report.
+    """Count exact supporters jointly by lineage depth and passing radius.
 
     Ortholog IDs already include the target gene. Adjacent bases have distance
     one; radius zero always passes. Raw records of the same ortholog are pooled.
@@ -302,9 +313,11 @@ def _aggregate_indel_clearance(connection, spool: ExactSupportSpool) -> None:
     """
     limit = INDEL_CLEARANCE_MAX_BP
     if not spool.indel_edge_count:
-        connection.execute(f"""CREATE TEMP TABLE indel_clearance AS
-            SELECT variant_context_id, strategy_id, {limit} AS clearance_bp, NULL AS nearest
-            FROM exact_support WHERE snv_position IS NOT NULL GROUP BY ALL""")
+        connection.execute(f"""CREATE TEMP TABLE support_bins AS
+            SELECT variant_context_id, strategy_id, taxonomy_depth,
+                CASE WHEN snv_position IS NOT NULL THEN {limit} END AS clearance_bp,
+                count(*) AS ortholog_count, sum(support_row_count) AS row_count, NULL AS nearest
+            FROM exact_support GROUP BY ALL""")
         return
     try:
         connection.execute(f"""CREATE TEMP TABLE indel_bounds AS
@@ -321,6 +334,7 @@ def _aggregate_indel_clearance(connection, spool: ExactSupportSpool) -> None:
             FROM bounds""")
         connection.execute("""CREATE TEMP TABLE snv_left_distance AS
             SELECT s.variant_context_id, s.strategy_id, s.ortholog_id, s.snv_position,
+                s.taxonomy_depth, s.support_row_count,
                 CASE WHEN i.start0 IS NOT NULL THEN struct_pack(
                     distance := greatest(0, s.snv_position-i.left_gap.end0+1),
                     start0 := i.left_gap.start0, end0 := i.left_gap.end0,
@@ -328,18 +342,23 @@ def _aggregate_indel_clearance(connection, spool: ExactSupportSpool) -> None:
             FROM (SELECT * FROM exact_support WHERE snv_position IS NOT NULL) s
             ASOF LEFT JOIN indel_bounds i ON s.strategy_id=i.strategy_id
                 AND s.ortholog_id=i.ortholog_id AND s.snv_position>=i.start0""")
-        connection.execute(f"""CREATE TEMP TABLE indel_clearance AS
+        connection.execute(f"""CREATE TEMP TABLE support_bins AS
             WITH nearest AS (
-                SELECT s.variant_context_id, s.strategy_id, least(s.left_gap,
+                SELECT s.variant_context_id, s.strategy_id, s.taxonomy_depth, s.support_row_count, least(s.left_gap,
                     CASE WHEN i.start0 IS NOT NULL THEN struct_pack(
                         distance := i.start0-s.snv_position, start0 := i.start0,
                         end0 := i.end0, ortholog_id := s.ortholog_id) END) AS gap
                 FROM snv_left_distance s ASOF LEFT JOIN indel_bounds i
                     ON s.strategy_id=i.strategy_id AND s.ortholog_id=i.ortholog_id
                     AND s.snv_position<i.start0)
-            SELECT variant_context_id, strategy_id, min(gap) AS nearest,
-                max(least({limit}, greatest(0, coalesce(gap.distance,{limit+1})-1))) AS clearance_bp
-            FROM nearest GROUP BY variant_context_id, strategy_id""")
+            SELECT variant_context_id, strategy_id, taxonomy_depth,
+                least({limit}, greatest(0, coalesce(gap.distance,{limit+1})-1)) AS clearance_bp,
+                count(*) AS ortholog_count, sum(support_row_count) AS row_count, min(gap) AS nearest
+            FROM nearest GROUP BY variant_context_id, strategy_id, taxonomy_depth, clearance_bp
+            UNION ALL
+            SELECT variant_context_id, strategy_id, taxonomy_depth,
+                NULL, count(*), sum(support_row_count), NULL
+            FROM exact_support WHERE snv_position IS NULL GROUP BY variant_context_id, strategy_id, taxonomy_depth""")
     finally:
         connection.execute("DROP TABLE IF EXISTS snv_left_distance")
         connection.execute("DROP TABLE IF EXISTS indel_bounds")
@@ -361,12 +380,13 @@ def build_variant_strategy_support(aggregates: Iterable[dict]) -> tuple[list[dic
                 "strategy": strategy,
                 "alt_support_row_count": support.row_count,
                 "alt_support_ortholog_count": support.ortholog_count,
-                "human_lineage_depth": aggregate["_taxonomy_depth_by_strategy"][strategy],
+                "human_lineage_depth": support.taxonomy_depth,
                 "snv_indel_clearance_bp": support.snv_indel_clearance_bp,
                 "nearest_indel_distance_bp": distance,
                 "nearest_indel_target_start0": start,
                 "nearest_indel_target_end0": end,
                 "nearest_indel_ortholog_gene_id": ortholog,
+                "ortholog_support_profile": support.profile,
             })
     rows.sort(key=lambda row: (_int_or_default(row["gene_id"], 10**18), row["variant_key"], row["strategy"]))
     return rows, missing_key_count

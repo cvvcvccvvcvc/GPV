@@ -210,8 +210,8 @@ The static report reveals results after Calculate. The four support thresholds
 apply only to the filtered Union. Both Union rows exclude the long-pseudoread
 map-ont strategy and use the same union of eligible target genes. Type, canonical
 target context and VEP consequence define the clinical background before testing
-retrieval. Any active rule uses the matching candidate context and consequence
-before taking the support maxima. Zero thresholds recover the unfiltered Union.
+retrieval. Any active rule uses the matching candidate context and consequence before
+applying the same gene-scoped thresholds as Basic Filtering. Zero thresholds recover the unfiltered Union.
 Every eligible B/LB or P/LP allele remains in the denominator after selection.
 
 Precision, B/LB recall, P/LP retrieval and F1 use observed counts within the
@@ -261,9 +261,9 @@ QC owns the complete paginated `Variant details` table. Its selection is shared
 with this tab, with a visible filter description, reset and return link. The
 TSV download always contains the complete unfiltered P/LP set.
 QC also exports `pathogenic_clinvar_support.csv` with one row per allele, gene
-and calling strategy, including long-read-only alleles. Union support columns
-exclude map-ont. The 3/2 flag uses at least three orthologs in one context and
-two calling strategies. The nearest raw indel across SNV supporters includes
+and calling strategy, including long-read-only alleles. It includes the raw
+support counts and the ortholog profile used by Basic Filtering. The nearest
+raw indel across SNV supporters includes
 its ortholog and zero-based half-open target interval (an insertion is a boundary).
 This uncapped minimum distance and the maximum passing radius across supporters
 describe different observations. Empty indel coordinates mean unavailable or
@@ -323,8 +323,8 @@ VEP annotations remain in `All consequences` and `Not annotated`.
 Both context and consequence must match the same gene-context row before its
 support is eligible. Only then are support scores reduced per allele/strategy
 and union, preventing support from another gene or consequence from passing a
-selected threshold. Strategy support counts calling strategies for the allele (excluding map-ont
-in Union); it is not recomputed within a consequence or taxonomic selection.
+selected threshold. The standalone strategy support curve counts calls within
+the same eligible gene context.
 
 Filters include minimum exact-ALT ortholog support, minimum strategy support,
 human-lineage taxonomy, and SNV indel exclusion. Numeric support takes the maximum
@@ -349,10 +349,18 @@ across target genes, before alignment and independently of strategy; it does
 not count species, alignment rows, or sum duplicate gene-context observations.
 
 The combined filter explorer applies all four thresholds on a finite grid.
-It follows the original explorer's independent allele maxima within the
-selected context/consequence. Distinct supporters or strategies may supply
-different maxima. The zero-threshold point is the cohort baseline. Exact
-joint counts are aggregated by genomic block before cumulative summation.
+Within each allele, target gene and strategy, retain exact ALT supporters in
+the selected clade and then remove SNV supporters at a called indel distance
+less than or equal to the selected radius. Radius zero disables proximity.
+A strategy qualifies at the selected minimum count of surviving orthologs.
+The same gene must supply every qualifying strategy counted toward the
+strategy minimum. Different gene contexts may pass independently and
+retention counts a canonical allele once if any eligible gene passes. In an
+individual strategy view the strategy minimum is disabled. The zero-threshold
+point is the cohort baseline. Counts are aggregated across disjoint genomic
+blocks. The sparse supporter profile stores `lineage_depth:passing_radius:count`
+buckets separated by semicolons. Each bucket counts distinct ortholog Gene IDs.
+It preserves the association between lineage and proximity.
 The Pareto frontier maximizes retention and gnomAD overlap among successful
 lookups. Tied settings remain selectable. A minimum retention target chooses
 the highest gnomAD fraction, breaking ties by greater retention.

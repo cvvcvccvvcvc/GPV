@@ -1,6 +1,7 @@
 """Exact allele–gene–strategy evidence for ClinVar filtering and the QC download."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import duckdb
 import pandas as pd
@@ -8,9 +9,9 @@ import pandas as pd
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.io.artifacts import write_text_atomic
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
-from analytics.io.variant_source import resolve_variant_table_source, variant_source_sql
+from analytics.io.variant_source import resolve_variant_table_source, sql_string, variant_source_sql
 from genomics.variants import parse_variant_key
-from .basic_filtering import LONG_READ_STRATEGY, _resolve_filter_sources, _support_source_sql, candidate_position_sql
+from .basic_filtering import _resolve_filter_sources, _support_source_sql, candidate_position_sql
 from .variant_summary_aggregation import _register_reference_tables
 
 
@@ -21,10 +22,11 @@ def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
         prepared = [run.prepared_cache_dir.parent / "filter_support" / "manifest.json" for run in inputs.source_runs]
         source = variant_source_sql(resolve_variant_table_source(prepared, required_columns=set(columns)))
     keys = keys.drop_duplicates().to_frame("variant_key")
-    with duckdb.connect() as db:
+    with TemporaryDirectory(prefix=".clinical_support.", dir=inputs.derived_dir) as temporary, duckdb.connect() as db:
         threads = available_cpu_count()
         db.execute(f"SET threads={threads}")
         configure_duckdb_memory(db, threads)
+        db.execute(f"SET temp_directory={sql_string(temporary)}")
         db.register("clinical_keys", keys)
         _register_reference_tables(db, genes_path=inputs.genes_tsvs, target_features_path=inputs.target_features_tsvs,
                                    annotation_failures_path=inputs.annotation_failure_tsvs)
@@ -53,12 +55,6 @@ def write_pathogenic_csv(variants: pd.DataFrame, evidence: pd.DataFrame, output:
     for index, col in enumerate(("chrom", "pos", "ref", "alt")):
         context[col] = [coord[index] for coord in coordinates]
     context["supporting_clade"] = context.human_lineage_depth.map(dict(enumerate(name for _, name in HUMAN_LINEAGE)))
-    context["in_union_strategy"] = context.strategy.ne(LONG_READ_STRATEGY)
-    primary = context[context.in_union_strategy].groupby("variant_key")
-    context["union_strategy_count"] = context.variant_key.map(primary.strategy.nunique()).fillna(0).astype(int)
-    context["union_max_orthologs"] = context.variant_key.map(primary.alt_support_ortholog_count.max()).fillna(0).astype(int)
-    context["in_union"] = context.union_strategy_count.gt(0)
-    context["union_pass_3_2"] = context.union_strategy_count.ge(2) & context.union_max_orthologs.ge(3)
     present = context.nearest_indel_distance_bp.notna()
     context["nearest_indel_type"] = ""
     context.loc[present, "nearest_indel_type"] = "deletion"

@@ -4,7 +4,7 @@
   const config = JSON.parse(document.getElementById('joint-grid').textContent);
   if (!config.axes) { get('summary').textContent = 'No joint filter data.'; return; }
   const axes = config.axes;
-  const labels = ['Minimum orthologs', 'Minimum strategies', 'Supporting clade', 'Indel exclusion radius (bp)'];
+  const labels = ['Minimum orthologs per strategy', 'Minimum qualifying strategies', 'Supporting clade', 'Indel exclusion radius (bp)'];
   const roles = ['strategy', 'type', 'context', 'consequence'];
   const sources = ['candidate-strategy', 'variant-type', 'target-context', 'consequence'];
   const entries = Object.keys(config.cohorts).map(key => key.split('|'));
@@ -78,6 +78,9 @@
     const indel = get('type').value !== 'snv';
     shape = axes.map((axis, i) => indel && i === 3 ? 1 : axis.length);
     if (indel) chosen[3] = 0;
+    const individual = get('strategy').value !== 'union';
+    if (individual) chosen[1] = 0;
+    axisSelect[1].disabled = sliders[1].disabled = individual;
     axisSelect[3].disabled = sliders[3].disabled = indel;
     selectPoint(false);
     if (!encoded) return;
@@ -89,6 +92,7 @@
       grid = new Float64Array(buffer);
       const baseline = grid[0] + grid[1] + grid[2], coordinates = new Map();
       for (let j = 0; j < grid.length; j += 3) {
+        if (individual && Math.floor(j/3 / (shape[2]*shape[3])) % shape[1]) continue;
         const successful = grid[j] + grid[j+1];
         if (!successful) continue;
         const total = successful + grid[j+2], y = grid[j] / successful, key = total + ':' + y;

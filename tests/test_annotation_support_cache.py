@@ -423,6 +423,7 @@ def test_annotation_support_cache_reproduces_current_report_contract(
     assert support_rows == [
         {
             "variant_key": "1:102:A>G",
+            "ortholog_support_profile": "17:2:1;22:2:1",
             "snv_indel_clearance_bp": "2",
             "nearest_indel_distance_bp": "3",
             "nearest_indel_target_start0": "5",
@@ -436,6 +437,7 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         },
         {
             "variant_key": "1:103:C>T",
+            "ortholog_support_profile": "22:1:1",
             "snv_indel_clearance_bp": "1",
             "nearest_indel_distance_bp": "2",
             "nearest_indel_target_start0": "5",
@@ -449,6 +451,7 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         },
         {
             "variant_key": "1:104:G>A",
+            "ortholog_support_profile": "0:500:1;17:0:1",
             "snv_indel_clearance_bp": "500",
             "nearest_indel_distance_bp": "1",
             "nearest_indel_target_start0": "5",
@@ -462,6 +465,7 @@ def test_annotation_support_cache_reproduces_current_report_contract(
         },
         {
             "variant_key": "1:105:AA>A",
+            "ortholog_support_profile": "17:0:1;22:0:1",
             "snv_indel_clearance_bp": "",
             "nearest_indel_distance_bp": "",
             "nearest_indel_target_start0": "",

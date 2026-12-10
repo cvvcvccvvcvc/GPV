@@ -140,16 +140,23 @@ const ClinicalModels = (() => {
     const tables=Array.from({length:3},()=>[0,0,0,0]), total=[0,0,0,0], byScore=new Map();
     const active=thresholds.some(Boolean);
     let unchanged=true;
-    for(const [kind,ctx,effect,benign,score,nstrategies,support] of rows){
+    for(const [kind,ctx,effect,benign,score,genes] of rows){
       if((type==='indel' ? !['insertion','deletion'].includes(kind) : kind!==type)
         || (context!=='all' && ctx!==context) || (mask && !(mask&effect)) || (mode!=='unadjusted' && score===null))continue;
-      let kept=nstrategies>0;
-      if(kept && active) {
-        const eligible=support.filter(([c,e])=>(context==='all'||c===context)&&(!mask||(e&mask)));
-        kept=nstrategies>=strategies && eligible.length>0 && eligible.some(r=>r[2]>=orth)
-             && eligible.some(r=>r[3]>=depth) && eligible.some(r=>r[4]>=radius);
-      }
-      if(!kept && nstrategies)unchanged=false;
+      const observed = genes.length > 0;
+      const kept = observed && (!active || genes.some(calls => {
+        let strategiesPassing = 0;
+        for (const [targetContext, effectMask, profile] of calls) {
+          if ((context !== 'all' && context !== targetContext) || (mask && !(mask & effectMask))) continue;
+          let survivingOrthologs = 0;
+          for (const [lineage, clearance, count] of profile) {
+            if (lineage >= depth && (type !== 'snv' || clearance >= radius)) survivingOrthologs += count;
+          }
+          if (survivingOrthologs >= Math.max(1, orth)) strategiesPassing++;
+        }
+        return strategiesPassing >= Math.max(1, strategies);
+      }));
+      if (!kept && observed) unchanged = false;
       const index=(kept?0:2)+(benign?0:1);total[index]++;
       if(score!==null){
         tables[score<=-1.30103?0:score>=1.30103?2:1][index]++;

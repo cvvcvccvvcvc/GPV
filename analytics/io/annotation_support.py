@@ -39,8 +39,8 @@ from analytics.io.variant_source import (
 from genomics.variants import parse_variant_key, variant_aggregate_key
 
 
-CACHE_SCHEMA_VERSION = 10
-PARTITION_CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 11
+PARTITION_CACHE_SCHEMA_VERSION = 6
 CACHE_DIRNAME = "annotation_support"
 VARIANT_SUPPORT_FILENAME = "variant_strategy_support.tsv.gz"
 EVENTS_FILENAME = "alignment_events.tsv.gz"
@@ -830,24 +830,17 @@ def _collapse_partition(
                     "lookup_status": map_row.get("normalization_status", ""),
                     "_lookup_key": lookup_key,
                     "_support_by_strategy": {},
-                    "_taxonomy_depth_by_strategy": {},
                     "_variant_context_id": len(aggregates_by_id),
                 }
                 aggregates[aggregate_key] = aggregate
                 aggregates_by_id.append(aggregate)
-            strategy = str(event_row.get("strategy") or "")
-            depths = aggregate["_taxonomy_depth_by_strategy"]
-            for row in support_rows:
-                tax_id = str(row.get("tax_id") or "")
-                if tax_id not in profiles:
-                    raise ValueError(f"Exact ortholog support references unknown tax_id: {tax_id!r}")
-                depths[strategy] = max(depths.get(strategy, 0), profiles[tax_id].human_lineage_depth)
             exact_support_spool.add_group(
                 variant_context_id=int(aggregate["_variant_context_id"]),
                 gene_id=str(aggregate.get("gene_id") or ""),
                 strategy=str(event_row.get("strategy") or ""),
                 support_rows=support_rows,
                 snv_position=int(event_row["target_start0"]) if event_type == "snv" else None,
+                taxonomy_profiles=profiles,
             )
         support_stream.finish()
     return aggregates_by_id

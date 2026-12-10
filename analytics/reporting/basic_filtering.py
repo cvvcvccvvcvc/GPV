@@ -143,7 +143,7 @@ def joint_filter_view(analysis: BasicFilteringAnalysis) -> str:
     payload = json.dumps({**analysis.joint, "lineage": [name for _, name in HUMAN_LINEAGE]}, separators=(",", ":"), allow_nan=False)
     return """
     <section id="joint-filters"><h3>Combined filters</h3>
-      <p>Each point represents settings on the threshold grid. The frontier maximizes both candidate retention
+      <p>Each point represents settings on the threshold grid. Orthologs must pass the clade and indel filters before they count. For SNVs, distances must exceed the indel radius. A radius of 0 disables this filter. A variant passes when enough strategies meet the ortholog minimum in the same target gene. The frontier maximizes both candidate retention
       and the fraction found in gnomAD among successful lookups. Click a point to apply its thresholds.</p>
       <div class="analysis-controls"><label>Strategy<select data-joint="strategy"></select></label>
       <label>Variant type<select data-joint="type"></select></label>

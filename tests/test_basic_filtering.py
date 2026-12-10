@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import base64
 import csv
 import gzip
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
+import duckdb
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -16,9 +22,63 @@ from analytics.analyses.basic_filtering import (
     candidate_curves_from_histograms,
     read_filter_score_histograms,
 )
+from analytics.analyses.joint_filters import JointFilterGrid
+from analytics.reporting.clinical_filter_data import union_filter_data
+
+
+def test_joint_filters_keep_support_within_one_gene_and_strategy():
+    # Each row represents one strategy's exact supporters of the allele in its target gene.
+    strong, weak = "2:500:3", "2:500:1"
+    profiles = [
+        [["2:0:3;1:500:3", strong]],  # Clade and distance would match different supporters.
+        [[strong, weak, weak]],  # Only one strategy qualifies.
+        [[strong], [None, strong]],  # Each strategy qualifies in a different gene.
+        [[strong, strong]],
+        [[strong, strong], [strong, strong]],  # Both genes pass; one allele.
+    ]
+    calls = pd.DataFrame([
+        (f"1:{allele}:A>G", str(gene), str(strategy), "snv", "all", "all", "found", profile)
+        for allele, allele_profiles in enumerate(profiles, start=1)
+        for gene, gene_profiles in enumerate(allele_profiles, start=1)
+        for strategy, profile in enumerate(gene_profiles, start=1) if profile is not None
+    ], columns=["variant_key", "gene_id", "strategy", "variant_type", "target_context", "consequence",
+                "gnomad_status", "ortholog_support_profile"])
+    grid = JointFilterGrid(3)
+    with duckdb.connect() as db:
+        db.register("calls_by_gene", calls)
+        grid.add(db, "calls_by_gene", excluded_strategy="'excluded'")
+    payload = grid.payload()
+    raw = gzip.decompress(base64.b64decode(payload["cohorts"]["union|snv|all|all"]))
+    counts = np.frombuffer(raw, "<f8").reshape(*map(len, payload["axes"]), 3)
+    thresholds = [[3, 2, 2, 5], [3, 2, 2, 0], [3, 2, 1, 5], [3, 1, 2, 5]]
+    expected = [2, 3, 3, 5]
+    for selected, retained in zip(thresholds, expected, strict=True):
+        assert counts[tuple(axis.index(value) for axis, value in zip(payload["axes"], selected))].tolist() == [retained, 0, 0]
+
+    if not shutil.which("node"):
+        return
+    keys = calls.variant_key.drop_duplicates()
+    background = pd.DataFrame(dict(variant_key=keys, gene_ids="1|2", variant_subtype="snv",
+                                   target_context="all", consequence_mask=0, label_class="pathogenic", phyloP100way=0.0))
+    packed = union_filter_data(background, calls.assign(vep_status="missing", vep_consequence_terms=""), {"1", "2"}, set(keys))
+    rows = gzip.decompress(base64.b64decode(packed)).decode()
+    js = Path("analytics/reporting/clinical_models.js").read_text()
+    output = subprocess.run(["node", "-e", js + f"\nconst rows = {rows}; const thresholds = {json.dumps(thresholds)};\n" +
+                            "console.log(JSON.stringify(thresholds.map(t => ClinicalModels.calculate(rows, "
+                            "{type:'snv', context:'all', mask:0, thresholds:t, mode:'unadjusted'}).row.pathogenic_observed)));"],
+                            check=True, text=True, capture_output=True)
+    assert json.loads(output.stdout) == expected
 
 
 def _write_gzip(path: Path, rows: list[dict[str, object]], fields: list[str]) -> None:
+    if "alt_support_ortholog_count" in fields and "ortholog_support_profile" not in fields:
+        fields = [*fields, "ortholog_support_profile"]
+        rows = [
+            {**row, "ortholog_support_profile": (
+                f"{row['human_lineage_depth']}:{row['snv_indel_clearance_bp'] or 0}:{row['alt_support_ortholog_count']}"
+            )}
+            for row in rows
+        ]
     with gzip.open(path, "wt", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")
         writer.writeheader()
@@ -309,7 +369,9 @@ def test_taxonomy_and_union_exclude_long_reads_before_reducing_support(tmp_path,
     assert snvs[0, 0, 0, 0].tolist() == [1, 0, 1]
     assert snvs[2, 1, depth["Mammalia"], -1].tolist() == [1, 0, 0]
     assert not snvs[:, 2].any()
-    assert cube("indel")[axes[0].index(20), 2, depth["Homininae"], 0].tolist() == [0, 1, 0]
+    assert cube("indel")[axes[0].index(20), 1, depth["Homininae"], 0].tolist() == [0, 1, 0]
+    assert cube("indel")[axes[0].index(20), 2, depth["Homininae"], 0].tolist() == [0, 0, 0]
+    assert cube("indel")[axes[0].index(2), 2, depth["Mammalia"], 0].tolist() == [0, 1, 0]
     curves = result.candidate_curves
     assert set(curves.filter_key) == {'ortholog','strategy','taxonomy','indel_clearance'}
     def curve(metric='taxonomy', strategy='union', kind='snv', consequence='all'):
@@ -402,7 +464,7 @@ def test_clinical_support_csv_preserves_gene_strategy_evidence(tmp_path, referen
             for k, s, o in [(keys[0],"s1",3), (keys[0],"s2",1), (keys[1], LONG_READ_STRATEGY,12)]]
     _write_gzip(support, rows, list(rows[0]))
     _write_gzip(failures, [], ["source","scope","chrom","start","end"])
-    inputs = SimpleNamespace(variant_annotation_sources=[annotations], variant_strategy_support_tsvs=[support],
+    inputs = SimpleNamespace(derived_dir=tmp_path, variant_annotation_sources=[annotations], variant_strategy_support_tsvs=[support],
                              source_runs=[SimpleNamespace(prepared_cache_dir=None)], genes_tsvs=[references["genes_tsv"]],
                              target_features_tsvs=[references["target_features_tsv"]], annotation_failure_tsvs=[failures])
     variants = pd.DataFrame({"variant_key":keys,"pathogenic_subtype":["P","LP"]})
@@ -410,7 +472,8 @@ def test_clinical_support_csv_preserves_gene_strategy_evidence(tmp_path, referen
     output = tmp_path / "cases.csv"
     write_pathogenic_csv(variants, evidence, output)
     data = pd.read_csv(output)
-    assert data.union_pass_3_2.tolist() == [True, True, False]
+    assert "union_pass_3_2" not in data
+    assert data.ortholog_support_profile.tolist() == ["2:500:3", "2:500:1", "2:500:12"]
     assert data.nearest_indel_type.tolist() == ["insertion"] * 3
     assert data.target_context.tolist() == ["cds"] * 3
     assert data.groupby("variant_key").strategy.nunique().tolist() == [2,1]

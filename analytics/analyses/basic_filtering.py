@@ -35,12 +35,13 @@ from .variant_summary_aggregation import _common_prefix_sql, _register_reference
 CANDIDATE_CONSEQUENCE_OPTIONS = (*CONSEQUENCE_OPTIONS, ("not_annotated", "Not annotated"))
 
 
-FILTER_SCORE_SCHEMA_VERSION = 5
+FILTER_SCORE_SCHEMA_VERSION = 6
 UNION_STRATEGY = "union"
 LONG_READ_STRATEGY = "minimap2_map_ont_pseudoreads_30000_15000"
 UNION_LABEL = "Union (excluding minimap2 map-ont)"
 FILTER_SCORE_COLUMNS = [
     "variant_key",
+    "gene_id",
     "strategy",
     "variant_type",
     "gnomad_status",
@@ -51,6 +52,7 @@ FILTER_SCORE_COLUMNS = [
     "primary_strategy_support",
     "taxonomy_depth",
     "snv_indel_clearance_bp",
+    "ortholog_support_profile",
 ]
 FILTER_OPTIONS = [
     ("ortholog", "Exact-ALT ortholog support", "ortholog_support"),
@@ -235,6 +237,7 @@ def _resolve_filter_sources(variant_annotations_source, variant_strategy_support
         "alt_support_ortholog_count",
         "human_lineage_depth",
         "snv_indel_clearance_bp",
+        "ortholog_support_profile",
     }
     missing = required_support - set(support_columns)
     if missing:
@@ -340,7 +343,7 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
             "CREATE TEMP VIEW typed_support AS SELECT variant_key, gene_id, trim(strategy) AS strategy, "
             "try_cast(alt_support_ortholog_count AS BIGINT) AS ortholog_support, "
             "try_cast(human_lineage_depth AS BIGINT) AS taxonomy_depth, "
-            "try_cast(snv_indel_clearance_bp AS BIGINT) AS snv_indel_clearance_bp "
+            "try_cast(snv_indel_clearance_bp AS BIGINT) AS snv_indel_clearance_bp, ortholog_support_profile "
             "FROM strategy_support_rows"
         )
         invalid = int(
@@ -348,6 +351,7 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
                 "SELECT count(*) FROM typed_support s JOIN global_annotations a USING (variant_key) "
                 "WHERE coalesce(s.strategy, '') IN ('', 'union') OR ortholog_support IS NULL OR ortholog_support < 1 "
                 f"OR taxonomy_depth IS NULL OR taxonomy_depth < 0 OR taxonomy_depth >= {len(HUMAN_LINEAGE)} "
+                "OR coalesce(ortholog_support_profile, '') = '' "
                 "OR (a.variant_type = 'snv' AND (snv_indel_clearance_bp IS NULL "
                 f"OR snv_indel_clearance_bp < 0 OR snv_indel_clearance_bp > {INDEL_CLEARANCE_MAX_BP}))"
             ).fetchone()[0]
@@ -391,24 +395,21 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
             f"AND ({position}) < c.end0, LATERAL (VALUES {','.join(memberships)}) m(consequence, included) "
             "WHERE m.included"
         )
+        # Every eligible allele/gene/strategy row carries the paired supporter counts.
+        # Partition by the complete scope before counting its unfiltered strategy support.
         connection.execute(
-            "CREATE TEMP TABLE compact_support AS SELECT variant_key, strategy, "
+            "CREATE TEMP TABLE filter_scores AS WITH scoped AS ("
+            "SELECT DISTINCT variant_key, gene_id, strategy, "
             "coalesce(scope.target_context, 'other') AS target_context, consequence, "
-            "max(ortholog_support) AS ortholog_support, max(taxonomy_depth) AS taxonomy_depth, "
-            "max(snv_indel_clearance_bp) AS snv_indel_clearance_bp "
-            "FROM scoped_support, LATERAL (VALUES ('all'), (target_context)) scope(target_context) "
-            "GROUP BY variant_key, strategy, scope.target_context, consequence"
-        )
-        connection.execute(
-            "CREATE TEMP TABLE filter_scores AS WITH strategy_counts AS ("
-            "SELECT variant_key, count(DISTINCT strategy) AS strategy_support, "
-            f"count(DISTINCT strategy) FILTER (WHERE strategy <> {sql_string(LONG_READ_STRATEGY)}) AS primary_strategy_support "
-            "FROM typed_support GROUP BY variant_key) "
-            "SELECT s.variant_key, s.strategy, a.variant_type, a.gnomad_status, "
-            "s.target_context, s.consequence, s.ortholog_support, n.strategy_support, "
-            "n.primary_strategy_support, s.taxonomy_depth, s.snv_indel_clearance_bp "
-            "FROM compact_support s JOIN global_annotations a USING (variant_key) "
-            "JOIN strategy_counts n USING (variant_key)"
+            "ortholog_support, taxonomy_depth, snv_indel_clearance_bp, ortholog_support_profile "
+            "FROM scoped_support, LATERAL (VALUES ('all'), (target_context)) scope(target_context)) "
+            "SELECT s.variant_key, s.gene_id, s.strategy, a.variant_type, a.gnomad_status, "
+            "s.target_context, s.consequence, s.ortholog_support, "
+            "count(*) OVER scope AS strategy_support, "
+            f"count(*) FILTER (WHERE strategy <> {sql_string(LONG_READ_STRATEGY)}) OVER scope AS primary_strategy_support, "
+            "s.taxonomy_depth, s.snv_indel_clearance_bp, s.ortholog_support_profile "
+            "FROM scoped s JOIN global_annotations a USING (variant_key) "
+            "WINDOW scope AS (PARTITION BY variant_key, gene_id, target_context, consequence)"
         )
         yield connection
 
@@ -426,17 +427,19 @@ def _filter_score_histograms(connection, relation: str, *, grid=None) -> pd.Data
     # thresholds or context/consequence reductions. Individual views retain it.
     metrics = ", ".join(f"({sql_string(key)}, {column})" for key, _label, column in FILTER_OPTIONS)
     connection.execute(
-        f"CREATE TEMP TABLE score_histogram AS WITH individual AS MATERIALIZED (SELECT * FROM {relation}), "
-        "combined AS (SELECT variant_key, 'union' AS strategy, variant_type, gnomad_status, target_context, consequence, "
-        "max(ortholog_support) AS ortholog_support, max(primary_strategy_support) AS strategy_support, "
-        "max(taxonomy_depth) AS taxonomy_depth, max(snv_indel_clearance_bp) AS snv_indel_clearance_bp FROM individual "
-        f"WHERE strategy <> {sql_string(LONG_READ_STRATEGY)} "
-        "GROUP BY variant_key, variant_type, gnomad_status, target_context, consequence), "
-        "scores AS (SELECT * EXCLUDE (primary_strategy_support) FROM individual UNION ALL SELECT * FROM combined) "
+        f"CREATE TEMP TABLE score_histogram AS WITH calls AS (SELECT * FROM {relation}), "
+        "scopes AS (SELECT * EXCLUDE (primary_strategy_support) FROM calls UNION ALL BY NAME "
+        "SELECT * EXCLUDE (strategy, strategy_support, primary_strategy_support), "
+        "'union' AS strategy, primary_strategy_support AS strategy_support FROM calls "
+        f"WHERE strategy <> {sql_string(LONG_READ_STRATEGY)}), "
+        "scores AS (SELECT variant_key, strategy, variant_type, gnomad_status, target_context, consequence, "
+        "max(ortholog_support) AS ortholog_support, max(strategy_support) AS strategy_support, "
+        "max(taxonomy_depth) AS taxonomy_depth, max(snv_indel_clearance_bp) AS snv_indel_clearance_bp "
+        "FROM scopes GROUP BY ALL) "
         "SELECT * EXCLUDE (variant_key), count(*) AS variant_count FROM scores GROUP BY ALL"
     )
     if grid is not None:
-        grid.add(connection)
+        grid.add(connection, relation, excluded_strategy=sql_string(LONG_READ_STRATEGY))
     return connection.execute(
         "SELECT strategy, variant_type, target_context, consequence, filter_key, score, gnomad_status, "
         "sum(variant_count)::BIGINT AS variant_count "

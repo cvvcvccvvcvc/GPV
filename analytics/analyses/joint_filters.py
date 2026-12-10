@@ -1,7 +1,8 @@
-"""Exact counts on the filter explorer's finite threshold grid."""
+"""Exact counts for the combined ortholog and strategy thresholds."""
 
 import base64
 import gzip
+from functools import lru_cache
 
 import numpy as np
 
@@ -13,7 +14,7 @@ ORTHOLOG_THRESHOLDS = (*range(11), 12, 15, 20, 25, 30, 40, 50, 60, 75, 100,
                       125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000)
 CLEARANCE_THRESHOLDS = tuple(v for v in (*range(11), 12, 15, 20, 25, 30, 40, 50,
                              75, 100, 150, 200, 300, 400) if v < INDEL_CLEARANCE_MAX_BP) + (INDEL_CLEARANCE_MAX_BP,)
-COHORT = ["strategy", "variant_type", "target_context", "consequence"]
+COHORT = "strategy, variant_type, target_context, consequence"
 STATUSES = ("found", "not_found", "lookup_failed")
 
 
@@ -23,44 +24,70 @@ class JointFilterGrid:
         self.histograms = {}
         self.max_orthologs = 0
 
-    def add(self, connection):
-        # Sparse bins aggregate across disjoint genomic blocks without retaining allele IDs.
-        frame = connection.execute(
-            "SELECT *, coalesce(snv_indel_clearance_bp, 0) AS clearance FROM score_histogram"
-        ).fetchdf()
-        if frame.empty:
-            return
-        self.max_orthologs = max(self.max_orthologs, int(frame.ortholog_support.max()))
-        for key, group in frame.groupby(COHORT, sort=False):
-            scores = (group.strategy_support, group.taxonomy_depth, group.clearance)
-            indices = [np.searchsorted(axis, values, side="right") - 1
-                       for axis, values in zip(self.axes[1:], scores)]
-            shape = (self.max_orthologs + 1, *map(len, self.axes[1:]), len(STATUSES))
-            status = group.gnomad_status.map(STATUSES.index)
-            bins = np.ravel_multi_index((group.ortholog_support, *indices, status), shape)
-            counts = group.variant_count.groupby(bins).sum()
-            previous = self.histograms.get(key)
-            self.histograms[key] = counts if previous is None else previous.add(counts, fill_value=0).astype("int64")
+    def add(self, connection, relation, *, excluded_strategy):
+        # Compress alleles with identical gene/strategy support before visiting
+        # any thresholds. Blocks are allele-disjoint, including across sources.
+        query = f"""
+            WITH calls AS MATERIALIZED (SELECT variant_key, gene_id, {COHORT}, gnomad_status,
+                                               ortholog_support_profile FROM {relation}),
+            views AS (
+                SELECT * FROM calls
+                UNION ALL
+                SELECT * REPLACE ('union' AS strategy) FROM calls WHERE strategy <> {excluded_strategy}
+            ), genes AS (
+                SELECT variant_key, gene_id, {COHORT}, gnomad_status,
+                    string_agg(ortholog_support_profile, '|' ORDER BY ortholog_support_profile) AS signature
+                FROM views GROUP BY ALL
+            ), alleles AS (
+                SELECT variant_key, {COHORT}, gnomad_status,
+                    string_agg(DISTINCT signature, '/' ORDER BY signature) AS signature
+                FROM genes GROUP BY ALL
+            )
+            SELECT {COHORT}, gnomad_status, signature, count(*) AS variant_count
+            FROM alleles GROUP BY ALL
+        """
+        cursor = connection.execute(query)
+        while rows := cursor.fetchmany(8192):
+            for strategy, kind, context, consequence, status, signature, weight in rows:
+                self._add_signature((strategy, kind, context, consequence), status, signature, int(weight))
+
+    def _add_signature(self, cohort, status, signature, weight):
+        is_snv = cohort[1] == "snv"
+        radii = self.axes[3] if is_snv else (0,)
+        shape = (len(self.axes[1]), len(self.axes[2]), len(radii))
+        support = np.zeros(shape, dtype=np.int32)
+        for gene in signature.split("/"):
+            matrices = [_passing_counts(profile, is_snv) for profile in gene.split("|")]
+            ranked = np.sort(np.stack(matrices), axis=0)[::-1]
+            np.maximum(support[1:len(ranked) + 1], ranked, out=support[1:len(ranked) + 1])
+        support[0] = support[1]
+        self.max_orthologs = max(self.max_orthologs, int(support[0, 0, 0]))
+        if cohort not in self.histograms:
+            self.histograms[cohort] = np.zeros((len(self.axes[0]), *shape, len(STATUSES)), dtype=np.int64)
+        m, t, r = np.nonzero(support)
+        n = np.searchsorted(self.axes[0], support[m, t, r], side="right") - 1
+        self.histograms[cohort][n, m, t, r, STATUSES.index(status)] += weight
 
     def payload(self):
         axes = [list(axis) for axis in self.axes]
-        axes[0] = sorted({v for v in axes[0] if v <= self.max_orthologs} | {self.max_orthologs})
-        raw_shape = (self.max_orthologs + 1, *map(len, axes[1:]), len(STATUSES))
+        axes[0] = [v for v in axes[0] if v <= self.max_orthologs]
         cohorts = {}
         for key, counts in self.histograms.items():
-            shape = [*map(len, axes), len(STATUSES)]
-            if key[1] == "indel":
-                shape[3] = 1
-            orthologs, strategies, depths, radii, statuses = np.unravel_index(counts.index, raw_shape)
-            ortholog_bins = np.searchsorted(axes[0], orthologs, side="right") - 1
-            histogram = np.zeros(shape, dtype=np.int64)
-            np.add.at(histogram, (ortholog_bins, strategies, depths, np.minimum(radii, shape[3] - 1), statuses),
-                      counts.to_numpy())
-            for axis in range(4):
-                histogram = np.flip(np.cumsum(np.flip(histogram, axis), axis=axis), axis)
-            # Float64 represents every integer count up to 2**53 exactly in the browser.
+            histogram = np.cumsum(counts[::-1], axis=0)[::-1][:len(axes[0])]
             if histogram.max() >= 2**53:
                 raise ValueError("Joint filter counts exceed the browser's exact integer range")
             raw = histogram.astype("<f8").tobytes()
             cohorts["|".join(key)] = base64.b64encode(gzip.compress(raw, compresslevel=3, mtime=0)).decode()
         return {"axes": axes, "cohorts": cohorts}
+
+
+@lru_cache(maxsize=16384)
+def _passing_counts(profile, is_snv):
+    radii = CLEARANCE_THRESHOLDS if is_snv else (0,)
+    counts = np.zeros((len(HUMAN_LINEAGE), len(radii)), dtype=np.int32)
+    for bucket in profile.split(";"):
+        lineage, clearance, count = map(int, bucket.split(":"))
+        radius_index = np.searchsorted(radii, clearance, side="right")
+        counts[lineage, radius_index - 1] += count
+    return np.cumsum(np.cumsum(counts[::-1, ::-1], axis=0, dtype=np.int32),
+                     axis=1, dtype=np.int32)[::-1, ::-1]
