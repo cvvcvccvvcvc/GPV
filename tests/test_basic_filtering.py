@@ -221,7 +221,7 @@ def test_filter_score_store_and_candidate_curves_are_allele_level(tmp_path: Path
             _filter_score_histograms(connection, "filter_scores")
         )
     pd.testing.assert_frame_equal(streamed_curves, all_curves)
-    from analytics.io.archive_sources import prepare_parquet_dataset
+    from analytics.io.variant_blocks import prepare_parquet_dataset
     from analytics.io.variant_source import resolve_variant_table_source
     annotation_pack, support_pack = tmp_path / "annotation_pack", tmp_path / "support_pack"
     for input_path, output in ((annotations, annotation_pack), (support, support_pack)):
@@ -234,6 +234,12 @@ def test_filter_score_store_and_candidate_curves_are_allele_level(tmp_path: Path
         annotation_failures_tsv=failures, analytics_dir=tmp_path / "streamed", **references,
     )
     pd.testing.assert_frame_equal(candidate_curves_from_histograms(histograms), all_curves)
+    local_histograms = _stream_filter_data(
+        variant_annotations_source=annotations, variant_strategy_support_tsv=support,
+        filter_support_source=None, annotation_failures_tsv=failures,
+        analytics_dir=tmp_path / "streamed_local", **references,
+    )
+    pd.testing.assert_frame_equal(local_histograms, histograms)
 
 
 @pytest.fixture

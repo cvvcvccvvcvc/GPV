@@ -64,7 +64,7 @@ def _write_evidence_rows(path: Path, rows: list[dict[str, str]]) -> None:
 
 
 def test_prepared_blocks_preserve_global_memberships_and_af_quantiles(tmp_path: Path) -> None:
-    from analytics.io.archive_sources import prepare_parquet_dataset
+    from analytics.io.variant_blocks import prepare_parquet_dataset
     from analytics.io.variant_source import resolve_variant_table_source
 
     annotations = tmp_path / "variants.tsv.gz"

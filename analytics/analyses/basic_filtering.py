@@ -19,6 +19,7 @@ from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.derivations.support import INDEL_CLEARANCE_MAX_BP
 from analytics.io.artifacts import path_metadata, write_json_atomic
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.variant_blocks import prepare_parquet_dataset
 from analytics.io.variant_source import (
     resolve_variant_table_source,
     sql_string,
@@ -122,30 +123,32 @@ def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_
     source, support_columns = _resolve_filter_sources(
         variant_annotations_source, variant_strategy_support_tsv,
     )
-    prepared_support = (
-        resolve_variant_table_source(filter_support_source, required_columns=set(support_columns))
-        if filter_support_source is not None else None
-    )
-    if prepared_support is not None and source.format != "parquet":
-        raise ValueError("Prepared support requires prepared variant inputs")
-    blocks = variant_source_blocks(source) if prepared_support is not None else (source,)
-    support_blocks = {
-        block.identity["block"]: block for block in variant_source_blocks(prepared_support)
-    } if prepared_support is not None else {}
-    if prepared_support is not None and set(support_blocks) - {block.identity["block"] for block in blocks}:
-        raise ValueError("Prepared support contains blocks absent from variant annotations")
     analytics_dir.mkdir(parents=True, exist_ok=True)
     histograms = []
     with tempfile.TemporaryDirectory(prefix=".filter_scores.", dir=analytics_dir) as temporary:
+        scratch = Path(temporary)
+        if filter_support_source is None:
+            support = resolve_variant_table_source(variant_strategy_support_tsv, required_columns=set(support_columns))
+            prepare_parquet_dataset(source, scratch / "annotations", "basic-filter-annotations")
+            prepare_parquet_dataset(support, scratch / "support", "basic-filter-support")
+            source = resolve_variant_table_source(scratch / "annotations" / "manifest.json", required_columns=set(source.columns))
+            filter_support_source = scratch / "support" / "manifest.json"
+        if source.format != "parquet":
+            raise ValueError("Prepared support requires prepared variant inputs")
+        prepared_support = resolve_variant_table_source(filter_support_source, required_columns=set(support_columns))
+        blocks = variant_source_blocks(source)
+        support_blocks = {block.identity["block"]: block for block in variant_source_blocks(prepared_support)}
+        if {name for name, block in support_blocks.items() if block.row_count} - {block.identity["block"] for block in blocks}:
+            raise ValueError("Prepared support contains blocks absent from variant annotations")
         for index, block in enumerate(blocks, 1):
-            support = support_blocks.get(block.identity["block"]) if prepared_support is not None else None
-            if prepared_support is not None and support is None:
+            support = support_blocks.get(block.identity["block"])
+            if support is None:
                 continue
             print(f"Filter summary block {index}/{len(blocks)}", flush=True)
             with _filter_score_connection(
                 source=block, support_path=variant_strategy_support_tsv,
                 support_columns=support_columns, annotation_failures_tsv=annotation_failures_tsv,
-                temp_dir=Path(temporary), prepared_support=support,
+                temp_dir=scratch / "duckdb", prepared_support=support,
                 genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
             ) as connection:
                 histograms.append(_filter_score_histograms(connection, "filter_scores", grid=grid))

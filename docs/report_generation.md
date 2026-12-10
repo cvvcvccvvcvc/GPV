@@ -108,8 +108,9 @@ copy. Raw alignment and event lineage do not accumulate across restored runs.
 Prepared variant rows use compressed Parquet genomic blocks; repeated alleles
 from different runs remain in the same block for global evidence checks and
 candidate conservation calculations. Scientific source identity is preserved.
-In discard mode, support-filter calculations also operate on genomic blocks
-without writing the large all-allele filter-score table.
+In discard mode, support-filter calculations operate on genomic blocks without
+writing the large all-allele filter-score table. Local runs prepare this block
+layout in the discard workspace when an archive source pack is unavailable.
 
 Prepared source packs accumulate for the entire selected cohort and are released
 only after a successful report. Size the allocation for all packs, the current
@@ -139,6 +140,12 @@ preparation scratch, the main DuckDB spill, and a reserve for concurrent
 partition workers and output. Set `--gdrive-disk-budget-gb` and
 `--duckdb-temp-limit-gb` explicitly. The archive budget and main spill cap
 measure different things.
+
+Shared filesystem free space does not reflect personal NFS quota. A DuckDB
+`Disk quota exceeded` error means the write reached that quota even if `df`
+shows free space. Retain the report workspace and retry with `discard` to bound
+Basic Filtering spill by genomic block. Request main-process RAM separately
+from partition-worker memory and verify the allocation before relying on spill.
 
 The previous all-batch run failed inside a partition worker at the default
 2 GB DuckDB memory limit. Increase `GAPH_ANALYTICS_DUCKDB_MEMORY_LIMIT` and
