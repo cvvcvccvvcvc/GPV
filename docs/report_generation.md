@@ -236,8 +236,10 @@ before and after report generation.
   contract and disjoint accepted Gene IDs.
 - Missing or changed evidence: restore the exact completed run; do not patch it
   or substitute an old aggregate.
-- Local VEP preflight error: correct the release-pinned executable/cache
-  configuration before rerunning.
+- Local VEP preflight error: verify the release-pinned executable and cache on
+  a compute node using the probe in [ITMO Cluster](itmo_cluster.md). If a timeout
+  only affects certain nodes, retry on a verified node with `--slurm-nodelist`.
+  Use `--slurm-afterok` to queue a larger report behind a successful retry.
 - DuckDB disk or memory error: inspect the performance profile and Slurm
   `MaxRSS`; keep the analytics root on shared scratch and adjust measured
   resources rather than changing scientific options.

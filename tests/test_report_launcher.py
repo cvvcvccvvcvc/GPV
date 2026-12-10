@@ -21,10 +21,13 @@ def test_report_launcher_forwards_archive_ids_without_local_run_paths(tmp_path):
         "bash", str(launcher), "--analytics-root", str(tmp_path / "analytics"),
         "--gdrive-run-id", "batch_001", "--gdrive-run-id", "batch_002",
         "--report-name", "archive", "--expected-commit", COMMIT,
+        "--slurm-nodelist", "orthrus-1", "--slurm-afterok", "10082",
         "--", "--cache-policy", "discard",
     ], env=environment, text=True, capture_output=True)
     assert completed.returncode == 0, completed.stderr
     argv = _read_argv(Path(environment["SBATCH_CAPTURE"]))
+    assert "--nodelist=orthrus-1" in argv
+    assert "--dependency=afterok:10082" in argv
     assert argv[-7:] == ["0", "--cache-policy", "discard", "--gdrive-run-id", "batch_001", "--gdrive-run-id", "batch_002"]
 
 

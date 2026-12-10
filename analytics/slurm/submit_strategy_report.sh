@@ -11,7 +11,8 @@ Usage:
     --report-name report_name \
     --expected-commit FULL_GIT_COMMIT \
     [--slurm-cpus 8] [--slurm-memory 128G] [--slurm-time 06:00:00] \
-    [--slurm-partition main] [-- <analytics.strategy_report arguments>]
+    [--slurm-partition main] [--slurm-nodelist NODE_LIST] \
+    [--slurm-afterok JOB_ID] [-- <analytics.strategy_report arguments>]
 
 Arguments after -- are passed unchanged to analytics.strategy_report.
 The analytics root, source runs, and report name are managed by this launcher.
@@ -46,6 +47,7 @@ slurm_cpus=8
 slurm_memory=128G
 slurm_time=06:00:00
 slurm_partition=main
+slurm_job_options=(--parsable)
 report_args=()
 
 while (( $# > 0 )); do
@@ -94,6 +96,17 @@ while (( $# > 0 )); do
     --slurm-partition)
       (( $# >= 2 )) || fail "--slurm-partition requires a value"
       slurm_partition=$2
+      shift 2
+      ;;
+    --slurm-nodelist)
+      (( $# >= 2 )) || fail "--slurm-nodelist requires a value"
+      slurm_job_options+=("--nodelist=$2")
+      shift 2
+      ;;
+    --slurm-afterok)
+      (( $# >= 2 )) || fail "--slurm-afterok requires a value"
+      [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "--slurm-afterok needs a Slurm job ID"
+      slurm_job_options+=("--dependency=afterok:$2")
       shift 2
       ;;
     --help|-h)
@@ -186,7 +199,7 @@ job_tag=${report_name:0:40}
 worker_arguments=("$analytics_root" "$report_name" "$git_commit" "$project_root" "${#run_dirs[@]}")
 if (( ${#run_dirs[@]} > 0 )); then worker_arguments+=("${run_dirs[@]}"); fi
 if (( ${#report_args[@]} > 0 )); then worker_arguments+=("${report_args[@]}"); fi
-job_id=$(sbatch --parsable \
+job_id=$(sbatch "${slurm_job_options[@]}" \
   --job-name="gaph-report-$job_tag" \
   --partition="$slurm_partition" \
   --cpus-per-task="$slurm_cpus" \
