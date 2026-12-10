@@ -21,6 +21,13 @@ QUOTA_ERROR_MARKERS = (
     "ratelimitexceeded", "rate_limit_exceeded", "too many requests", "error 429",
 )
 
+TRANSPORT_RETRY_DELAYS = (5, 15, 30)
+TRANSPORT_ERROR_MARKERS = (
+    "i/o timeout", "context deadline exceeded", "tls handshake timeout",
+    "connection reset", "connection refused", "temporary failure in name resolution",
+    "server misbehaving", "unexpected eof",
+)
+
 
 def validate_remote_root(remote_root: str) -> str:
     value = remote_root.strip().rstrip("/")
@@ -92,7 +99,9 @@ class RcloneClient:
         capture: bool = False,
         check: bool = True,
     ) -> subprocess.CompletedProcess[str]:
-        for attempt in range(len(QUOTA_RETRY_DELAYS) + 1):
+        quota_retries = iter(QUOTA_RETRY_DELAYS)
+        transport_retries = iter(TRANSPORT_RETRY_DELAYS)
+        while True:
             result = subprocess.run(
                 self._command(*arguments),
                 check=False,
@@ -103,18 +112,19 @@ class RcloneClient:
             detail = (result.stderr or "").strip()
             if not capture and detail:
                 print(detail[-16384:], file=sys.stderr, flush=True)
-            if result.returncode == 0 or not any(
-                marker in detail.lower() for marker in QUOTA_ERROR_MARKERS
-            ):
+            if result.returncode == 0:
                 break
-            if attempt == len(QUOTA_RETRY_DELAYS):
+            message = detail.lower()
+            if any(marker in message for marker in QUOTA_ERROR_MARKERS):
+                delay, reason = next(quota_retries, None), "API rate limit"
+            elif any(marker in message for marker in TRANSPORT_ERROR_MARKERS):
+                delay, reason = next(transport_retries, None), "transport error"
+            else:
                 break
-            delay = QUOTA_RETRY_DELAYS[attempt] + random.uniform(0, 5)
-            print(
-                f"rclone {arguments[0]}: API rate limit; retry {attempt + 1}/"
-                f"{len(QUOTA_RETRY_DELAYS)} in {delay:.1f}s",
-                file=sys.stderr, flush=True,
-            )
+            if delay is None:
+                break
+            delay += random.uniform(0, 5)
+            print(f"rclone {arguments[0]}: {reason}; retry in {delay:.1f}s", file=sys.stderr, flush=True)
             time.sleep(delay)
         if check and result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
@@ -146,13 +156,9 @@ class RcloneClient:
         if result.returncode == 0:
             return result.stdout
         detail = (result.stderr or "").lower()
-        missing_markers = (
-            "not found",
-            "directory not found",
-            "object not found",
-            "couldn't find",
-        )
-        if any(marker in detail for marker in missing_markers):
+        # Exit 3/4 is rclone's directory/file-not-found status. An unclassified
+        # transport failure may also say it "couldn't find root directory ID".
+        if result.returncode in {3, 4} and not any(marker in detail for marker in TRANSPORT_ERROR_MARKERS):
             return None
         raise RcloneError(
             f"Could not read remote object {remote_path}: "

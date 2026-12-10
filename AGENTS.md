@@ -102,6 +102,10 @@ launcher's explicit pipeline-root interface. Report jobs use the current clean
 launcher checkout. If a documented interface is absent, resynchronize the
 checkout; never bypass launch provenance checks.
 
+For large archived reports, apply the
+[capacity check](docs/report_generation.md#capacity-check-for-a-large-archived-cohort)
+before submission. Budget partition-worker memory and main DuckDB spill separately.
+
 ## Commits
 
 - Commit a finished, narrow, verified change with one coherent purpose and

@@ -497,3 +497,23 @@ def test_rclone_quota_retries_are_bounded_even_for_optional_reads(monkeypatch):
         RcloneClient().read_text_optional("drive:GAPH/COMPLETE.json")
     assert len(calls) == 6
     assert sleeps == list(rclone_module.QUOTA_RETRY_DELAYS)
+
+
+def test_remote_optional_read_retries_transport_before_reporting_absence(monkeypatch):
+    client = RcloneClient.__new__(RcloneClient)
+    client.executable, client.config_path = "rclone", None
+    sleeps = []
+    monkeypatch.setattr(rclone_module.time, "sleep", sleeps.append)
+    timeout = subprocess.CompletedProcess(
+        [], 1, "", "couldn't find root directory ID: dial tcp: i/o timeout",
+    )
+    recovered = subprocess.CompletedProcess([], 0, '{"complete": true}', "")
+    responses = iter([timeout, recovered, subprocess.CompletedProcess([], 4, "", "object not found")])
+    monkeypatch.setattr(rclone_module.subprocess, "run", lambda *args, **kwargs: next(responses))
+    assert client.read_text_optional("drive:archive/COMPLETE.json") == recovered.stdout
+    assert len(sleeps) == 1
+    assert client.read_text_optional("drive:archive/missing.json") is None
+    monkeypatch.setattr(rclone_module.subprocess, "run", lambda *args, **kwargs: timeout)
+    with pytest.raises(RcloneError, match="i/o timeout"):
+        client.read_text_optional("drive:archive/COMPLETE.json")
+    assert len(sleeps) == 1 + len(rclone_module.TRANSPORT_RETRY_DELAYS)

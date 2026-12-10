@@ -130,6 +130,27 @@ user allocation after references, environments, existing caches, and reports.
 `--duckdb-temp-limit-gb` bounds per-calculation spill; archive mode defaults to
 16 GiB. A budget error preserves completed source checkpoints for resume.
 
+### Capacity check for a large archived cohort
+
+Before submission, check the selected completion markers, remaining user
+quota and free bytes on the analytics filesystem. Use `discard` for the
+all-batch report. Budget for prepared packs, the largest restore and its
+preparation scratch, the main DuckDB spill, and a reserve for concurrent
+partition workers and output. Set `--gdrive-disk-budget-gb` and
+`--duckdb-temp-limit-gb` explicitly. The archive budget and main spill cap
+measure different things.
+
+The previous all-batch run failed inside a partition worker at the default
+2 GB DuckDB memory limit. Increase `GAPH_ANALYTICS_DUCKDB_MEMORY_LIMIT` and
+budget RAM for this limit multiplied by the number of simultaneous support
+workers, plus Python and the other stages. Raising only Slurm memory leaves
+the DuckDB worker limit unchanged. Preserve the workspace and reuse its
+verified preparation receipts when retrying the same calculation.
+
+A Drive timeout while locating the root is a transport error. Check the
+reported rclone diagnostic and retry with the configured Drive remote before
+concluding that a completion marker is unavailable.
+
 ## Pass Report Options
 
 Arguments after `--` are passed unchanged to
