@@ -213,6 +213,9 @@ target context and VEP consequence define the clinical background before testing
 retrieval. Any active rule uses the matching candidate context and consequence before
 applying the same gene-scoped thresholds as Basic Filtering. Zero thresholds recover the unfiltered Union.
 Every eligible B/LB or P/LP allele remains in the denominator after selection.
+ClinVar cache reads preserve Gene IDs as text, whether an allele has one gene
+or several. The report validates the Union filter payload before computing the
+genome-wide Basic Filtering grid.
 
 Precision, B/LB recall, P/LP retrieval and F1 use observed counts within the
 selected model cohort. The displayed BH family consists of estimable comparisons

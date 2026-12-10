@@ -674,6 +674,11 @@ def _build_report(
             "support_rows": int(len(pathogenic_analysis.support_rows)),
         }
 
+    with performance.stage("ClinVar Union filter data"):
+        primary_genes = set().union(*(genes for s, genes in eligible_gene_ids_by_strategy.items() if s != LONG_READ_STRATEGY))
+        primary_keys = set().union(*(keys for (s, _), keys in validation.observed_by_strategy_type.items() if s != LONG_READ_STRATEGY))
+        union_data = union_filter_data(conservation_analysis.validation.cohort.variants, clinical_support, primary_genes, primary_keys)
+
     print("Computing basic support-filter curves...")
     with performance.stage("Basic filtering") as timing:
         basic_filtering = build_basic_filtering_analysis(
@@ -739,9 +744,6 @@ def _build_report(
         )
 
     with performance.stage("Report sections"):
-        primary_genes = set().union(*(genes for s, genes in eligible_gene_ids_by_strategy.items() if s != LONG_READ_STRATEGY))
-        primary_keys = set().union(*(keys for (s, _), keys in validation.observed_by_strategy_type.items() if s != LONG_READ_STRATEGY))
-        union_data = union_filter_data(conservation_analysis.validation.cohort.variants, clinical_support, primary_genes, primary_keys)
         candidate_sections = build_variant_sections(variant_summary, strategy_stats)
         candidate_sections.extend(
             build_clinvar_gnomad_sections(variant_summary, strategy_stats_full)

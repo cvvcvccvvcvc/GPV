@@ -117,6 +117,7 @@ def build_validation(
             sep="\t",
             compression="gzip",
             keep_default_na=False,
+            dtype={"gene_ids": str},
         )
         timing["metrics"] = {"alleles": int(len(universe))}
     membership_universe_path = universe_path
@@ -206,7 +207,8 @@ def build_or_load_vep_universe(
             return (
                 output_path,
                 manifest_path,
-                pd.read_csv(output_path, sep="\t", compression="gzip", keep_default_na=False),
+                pd.read_csv(output_path, sep="\t", compression="gzip", keep_default_na=False,
+                            dtype={"gene_ids": str}),
                 {**existing, "cache_hit": True},
             )
 
