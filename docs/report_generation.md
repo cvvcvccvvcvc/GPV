@@ -133,30 +133,25 @@ user allocation after references, environments, existing caches, and reports.
 
 ### Capacity check for a large archived cohort
 
-Before submission, check the selected completion markers, remaining user
-quota and free bytes on the analytics filesystem. Use `discard` for the
-all-batch report. Budget for prepared packs, the largest restore and its
-preparation scratch, the main DuckDB spill, and a reserve for concurrent
-partition workers and output. Set `--gdrive-disk-budget-gb` and
-`--duckdb-temp-limit-gb` explicitly. The archive budget and main spill cap
-measure different things.
-
-Shared filesystem free space does not reflect personal NFS quota. A DuckDB
-`Disk quota exceeded` error means the write reached that quota even if `df`
-shows free space. Retain the report workspace and retry with `discard` to bound
-Basic Filtering spill by genomic block. Request main-process RAM separately
-from partition-worker memory and verify the allocation before relying on spill.
-
-The previous all-batch run failed inside a partition worker at the default
-2 GB DuckDB memory limit. Increase `GAPH_ANALYTICS_DUCKDB_MEMORY_LIMIT` and
-budget RAM for this limit multiplied by the number of simultaneous support
-workers, plus Python and the other stages. Raising only Slurm memory leaves
-the DuckDB worker limit unchanged. Preserve the workspace and reuse its
-verified preparation receipts when retrying the same calculation.
-
-A Drive timeout while locating the root is a transport error. Check the
-reported rclone diagnostic and retry with the configured Drive remote before
-concluding that a completion marker is unavailable.
+1. Verify the archive completion receipts and the pinned local VEP cache.
+   A Drive root lookup timeout is a transport error. Let rclone retry, then
+   check the marker again if needed. Run the VEP probe on a compute node as
+   described in [ITMO Cluster](itmo_cluster.md#local-vep).
+2. Use `discard`. Check personal NFS quota as well as filesystem free space.
+   `Disk quota exceeded` can occur with space still visible in `df`. Confirm
+   the assigned allocation if the quota command returns no figures. Budget
+   all prepared packs, the largest restore, the gnomAD supplement, concurrent
+   preparation scratch, calculation spill and output. Set the workspace budget
+   (`--gdrive-disk-budget-gb`) and per-calculation spill cap
+   (`--duckdb-temp-limit-gb`) separately.
+3. Budget Slurm RAM for the main DuckDB queries and for simultaneous support
+   workers. For a worker OOM, raise `GAPH_ANALYTICS_DUCKDB_MEMORY_LIMIT` or
+   reduce `--annotation-support-workers`. The worker cap is independent of
+   Slurm RAM and the main DuckDB cap.
+4. After a substantial analytics change, run one representative large batch
+   through HTML rendering. Queue the full run with `--slurm-afterok` on the same
+   revision. If Slurm reports `DependencyNeverSatisfied`, replace the blocked
+   submission with a dependency on the retry.
 
 ## Pass Report Options
 
@@ -216,12 +211,15 @@ A successful analysis contains:
 <analytics-root>/analyses/<analysis-id>/manifest.json
 <analytics-root>/analyses/<analysis-id>/reports/<report-name>.html
 <analytics-root>/analyses/<analysis-id>/performance/<report-name>.json
+<analytics-root>/analyses/<analysis-id>/derived/pathogenic_clinvar_support.csv
 ```
 
-Slurm must report `COMPLETED` with exit code `0:0`. The performance profile
-is written progressively and is the first artifact to inspect during a long
-derivation or after failure. Repeating the identical command reuses valid
-source caches, run-set artifacts, and complete partition checkpoints.
+Verify `COMPLETED` with exit code `0:0` before delivering the HTML and CSV from
+the same analysis. The CSV can exist before HTML rendering. Preserve the
+`reports/` and `derived/` layout so the HTML can link to the CSV. During a long
+run or after failure, inspect the performance profile for the latest stage.
+Retry the same calculation in the same analytics root to reuse valid source
+caches, run-set artifacts, and complete partition checkpoints.
 
 The completed source runs must have the same file membership and metadata
 before and after report generation.
@@ -236,12 +234,9 @@ before and after report generation.
   contract and disjoint accepted Gene IDs.
 - Missing or changed evidence: restore the exact completed run; do not patch it
   or substitute an old aggregate.
-- Local VEP preflight error: verify the release-pinned executable and cache on
-  a compute node using the probe in [ITMO Cluster](itmo_cluster.md). If a timeout
-  only affects certain nodes, retry on a verified node with `--slurm-nodelist`.
-  Use `--slurm-afterok` to queue a larger report behind a successful retry.
-- DuckDB disk or memory error: inspect the performance profile and Slurm
-  `MaxRSS`; keep the analytics root on shared scratch and adjust measured
-  resources rather than changing scientific options.
+- Node-specific VEP timeout: retry on a node where the cache probe passes,
+  using `--slurm-nodelist`.
+- DuckDB disk or memory error: use the performance profile and Slurm `MaxRSS`
+  to identify the failed stage, then apply the capacity check above.
 - `Rscript was not found`: run through the launcher so the declared analytics
   environment is active.
