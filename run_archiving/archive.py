@@ -674,13 +674,17 @@ def restore_run(
     remote_root: str,
     run_id: str,
     destination: Path,
+    expected_tree_sha256: str | None = None,
 ) -> dict[str, Any]:
+    """Restore and verify a run, optionally pinning the digest from read_archive_manifest."""
     _validate_run_id(run_id)
-    # The complete downloaded tree is checked below against this bound manifest.
-    # A separate remote checksum/size traversal before downloading is redundant.
-    manifest, _ = _load_remote_manifest(client, remote_root, run_id)
-    if manifest["legacy_run"]:
-        raise ArchiveError("Legacy archives without evidence inventory cannot be restored")
+    if expected_tree_sha256 is None:
+        manifest, _ = _load_remote_manifest(client, remote_root, run_id)
+        if manifest["legacy_run"]:
+            raise ArchiveError("Legacy archives without evidence inventory cannot be restored")
+        expected_tree_sha256 = manifest["tree_sha256"]
+    elif not re.fullmatch(r"[0-9a-f]{64}", expected_tree_sha256):
+        raise ArchiveError("Expected archive tree checksum must be a SHA-256 digest")
     resolved_destination = destination.expanduser().resolve()
     if resolved_destination.exists():
         if not resolved_destination.is_dir() or any(resolved_destination.iterdir()):
@@ -701,7 +705,7 @@ def restore_run(
         partial_destination,
     )
     restored = build_snapshot(partial_destination)
-    if restored.tree_sha256 != manifest["tree_sha256"]:
+    if restored.tree_sha256 != expected_tree_sha256:
         raise ArchiveError("Restored run does not match the archived tree checksum.")
     if resolved_destination.exists():
         raise ArchiveError(

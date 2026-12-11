@@ -102,7 +102,9 @@ bash analytics/slurm/submit_strategy_report.sh \
 ```
 
 The archive mode requires a direct Google Drive rclone backend and completed,
-checksum-bound archive markers. It restores and verifies one run at a time,
+checksum-bound archive markers. Startup validates each marker and pins its
+tree checksum. Each downloaded tree must match that checksum. The report
+restores and verifies one run at a time,
 prepares analytics-owned source inputs, then deletes only its own restored
 copy. Raw alignment and event lineage do not accumulate across restored runs.
 Prepared variant rows use compressed Parquet genomic blocks; repeated alleles

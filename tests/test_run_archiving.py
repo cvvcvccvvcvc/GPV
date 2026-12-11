@@ -409,7 +409,8 @@ def test_verify_rejects_path_traversal_run_id(tmp_path: Path) -> None:
         verify_remote(client, remote_root="drive:GAPH", run_id="../run_001")
 
 
-def test_restore_verifies_download_without_redundant_remote_scans(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pin_tree", [False, True])
+def test_restore_verifies_download_without_redundant_remote_scans(tmp_path, monkeypatch, pin_tree):
     run_dir = _make_run(tmp_path / "results")
     client = LocalRemote(tmp_path / "remote")
     archive_run(client, run_dir=run_dir, remote_root="drive:GAPH")
@@ -419,8 +420,14 @@ def test_restore_verifies_download_without_redundant_remote_scans(tmp_path, monk
 
     monkeypatch.setattr(client, "verify_checksum", redundant_scan)
     monkeypatch.setattr(client, "size", redundant_scan)
+    expected = None
+    if pin_tree:
+        expected = archive_module.read_archive_manifest(client, remote_root="drive:GAPH", run_id="run_001")["tree_sha256"]
+        monkeypatch.setattr(client, "read_text_optional", redundant_scan)
+        monkeypatch.setattr(client, "download_file", redundant_scan)
     destination = tmp_path / "restored"
-    restore_run(client, remote_root="drive:GAPH", run_id="run_001", destination=destination)
+    restore_run(client, remote_root="drive:GAPH", run_id="run_001", destination=destination,
+                expected_tree_sha256=expected)
     assert build_snapshot(destination).tree_sha256 == build_snapshot(run_dir).tree_sha256
 
 
@@ -429,6 +436,7 @@ def test_restore_rejects_damaged_download_before_publishing(tmp_path, damage):
     run_dir = _make_run(tmp_path / "results")
     client = LocalRemote(tmp_path / "remote")
     archive_run(client, run_dir=run_dir, remote_root="drive:GAPH")
+    expected = archive_module.read_archive_manifest(client, remote_root="drive:GAPH", run_id="run_001")["tree_sha256"]
     remote = tmp_path / "remote/GAPH/runs/run_001/data"
     if damage == "changed":
         (remote / "annotation/variant_annotations.tsv.gz").write_bytes(b"corrupted")
@@ -438,7 +446,8 @@ def test_restore_rejects_damaged_download_before_publishing(tmp_path, damage):
         (remote / "unexpected.txt").write_text("unexpected")
     destination = tmp_path / "restored"
     with pytest.raises(ArchiveError):
-        restore_run(client, remote_root="drive:GAPH", run_id="run_001", destination=destination)
+        restore_run(client, remote_root="drive:GAPH", run_id="run_001", destination=destination,
+                    expected_tree_sha256=expected)
     assert not destination.exists()
     assert destination.with_name("restored.partial").is_dir()
 

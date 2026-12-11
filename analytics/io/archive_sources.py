@@ -97,7 +97,8 @@ class ArchiveSources:
                     if build_snapshot(raw).tree_sha256 != archive["tree_sha256"]:
                         raise ValueError(f"Existing restore differs from its archive: {raw}")
                 else:
-                    restore_run(self.client, remote_root=self.remote_root, run_id=run_id, destination=raw)
+                    restore_run(self.client, remote_root=self.remote_root, run_id=run_id, destination=raw,
+                                expected_tree_sha256=archive["tree_sha256"])
                 timing["metrics"] = {"restored_bytes": archive["total_bytes"]}
             source = _resolve_source_run(raw)
             partial = pack.with_name(run_id + ".partial")

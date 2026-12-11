@@ -76,6 +76,7 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
     })
 
     def restore(*args, destination, **kwargs):
+        assert kwargs["expected_tree_sha256"] == tree
         shutil.copytree(tmp_path / destination.name, destination)
         restored.append(destination)
 
