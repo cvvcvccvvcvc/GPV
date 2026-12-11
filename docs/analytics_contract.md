@@ -364,6 +364,9 @@ point is the cohort baseline. Counts are aggregated across disjoint genomic
 blocks. The sparse supporter profile stores `lineage_depth:passing_radius:count`
 buckets separated by semicolons. Each bucket counts distinct ortholog Gene IDs.
 It preserves the association between lineage and proximity.
+The grid streams the grouped signatures in signature order and computes the
+threshold bins once for each variant type and signature per block. Counts and
+lookup statuses are accumulated separately for each cohort.
 The Pareto frontier maximizes retention and gnomAD overlap among successful
 lookups. Tied settings remain selectable. A minimum retention target chooses
 the highest gnomAD fraction, breaking ties by greater retention.
