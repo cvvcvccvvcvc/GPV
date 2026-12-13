@@ -110,6 +110,10 @@ copy. Raw alignment and event lineage do not accumulate across restored runs.
 Prepared variant rows use compressed Parquet genomic blocks; repeated alleles
 from different runs remain in the same block for global evidence checks and
 candidate conservation calculations. Scientific source identity is preserved.
+Prepared packs retain one Parquet copy of variant-strategy support. To resume
+an existing v3 workspace, pass `--compact-legacy-prepared-support` once. The
+migration compares row counts and order-independent SHA-256 fingerprints of all
+support fields before removing the TSV and publishing the v4 receipt.
 In discard mode, support-filter calculations operate on genomic blocks without
 writing the large all-allele filter-score table. Local runs prepare this block
 layout in the discard workspace when an archive source pack is unavailable.

@@ -190,7 +190,7 @@ def test_filter_score_store_and_candidate_curves_are_allele_level(tmp_path: Path
 
     score_path, _manifest, cache_hit = build_or_load_filter_score_store(
         variant_annotations_source=annotations,
-        variant_strategy_support_tsv=support,
+        variant_strategy_support_source=support,
         annotation_failures_tsv=failures,
         analytics_dir=tmp_path / "analytics",
         strategies=["s1", "s2"],
@@ -212,9 +212,9 @@ def test_filter_score_store_and_candidate_curves_are_allele_level(tmp_path: Path
     assert union.set_index("threshold").loc[1, "total_variant_count"] == 2
     assert union.set_index("threshold").loc[3, "retained_variant_count"] == 1
     assert union.set_index("threshold").loc[4, "retained_variant_count"] == 0
-    source, columns = _resolve_filter_sources(annotations, support)
+    source, support_source = _resolve_filter_sources(annotations, support)
     with _filter_score_connection(
-        source=source, support_path=support, support_columns=columns,
+        source=source, support=support_source,
         annotation_failures_tsv=failures, temp_dir=tmp_path, **references,
     ) as connection:
         streamed_curves = candidate_curves_from_histograms(
@@ -230,13 +230,13 @@ def test_filter_score_store_and_candidate_curves_are_allele_level(tmp_path: Path
         )
     histograms = _stream_filter_data(
         variant_annotations_source=annotation_pack / "manifest.json",
-        variant_strategy_support_tsv=support, filter_support_source=support_pack / "manifest.json",
+        variant_strategy_support_source=support_pack / "manifest.json",
         annotation_failures_tsv=failures, analytics_dir=tmp_path / "streamed", **references,
     )
     pd.testing.assert_frame_equal(candidate_curves_from_histograms(histograms), all_curves)
     local_histograms = _stream_filter_data(
-        variant_annotations_source=annotations, variant_strategy_support_tsv=support,
-        filter_support_source=None, annotation_failures_tsv=failures,
+        variant_annotations_source=annotations, variant_strategy_support_source=support,
+        annotation_failures_tsv=failures,
         analytics_dir=tmp_path / "streamed_local", **references,
     )
     pd.testing.assert_frame_equal(local_histograms, histograms)
@@ -280,7 +280,7 @@ def test_scoped_support_does_not_borrow_other_gene_or_consequence(tmp_path, refe
     _write_gzip(failures, [{"source": "gnomad", "scope": "region", "chrom": "1", "start": 20, "end": 20}],
                 ["source", "scope", "chrom", "start", "end"])
     from analytics.analyses.basic_filtering import build_basic_filtering_analysis
-    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_tsv=support,
+    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_source=support,
                   annotation_failures_tsv=failures, analytics_dir=tmp_path / "analytics", strategies=["s1", "s2"], **references)
     analysis = build_basic_filtering_analysis(**kwargs)
     assert not analysis.cache_hit
@@ -324,7 +324,7 @@ def test_indel_context_uses_normalized_first_affected_base(tmp_path, references)
                 ["variant_key", "gene_id", "strategy", "alt_support_ortholog_count", "human_lineage_depth", "snv_indel_clearance_bp"])
     _write_gzip(failures, [], ["source", "scope", "chrom", "start", "end"])
     result = build_basic_filtering_analysis(variant_annotations_source=annotations,
-                variant_strategy_support_tsv=support, annotation_failures_tsv=failures,
+                variant_strategy_support_source=support, annotation_failures_tsv=failures,
                 analytics_dir=tmp_path / "analytics", strategies=["s1"], **references)
     curves = result.candidate_curves
     selected = curves[curves.strategy.eq("s1") & curves.consequence.eq("intronic")
@@ -355,7 +355,7 @@ def test_taxonomy_and_union_exclude_long_reads_before_reducing_support(tmp_path,
     _write_gzip(support, support_rows, list(support_rows[0]))
     _write_gzip(failures, [dict(source='gnomad',scope='region',chrom='1',start=50,end=50)],
                 ['source','scope','chrom','start','end'])
-    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_tsv=support,
+    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_source=support,
         annotation_failures_tsv=failures, analytics_dir=tmp_path/'analytics',
         strategies=['s1','s2',LONG_READ_STRATEGY], **references)
     result = build_basic_filtering_analysis(**kwargs)
@@ -422,7 +422,7 @@ def test_indel_radius_curve_scopes_support_and_keeps_zero_baseline(tmp_path, ref
     _write_gzip(support, support_rows, list(support_rows[0]))
     _write_gzip(failures, [dict(source='gnomad',scope='region',chrom='1',start=30,end=30)],
                 ['source','scope','chrom','start','end'])
-    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_tsv=support,
+    kwargs = dict(variant_annotations_source=annotations, variant_strategy_support_source=support,
                   annotation_failures_tsv=failures, analytics_dir=tmp_path/'analytics',
                   strategies=['s1','s2',LONG_READ_STRATEGY], **references)
     curves = build_basic_filtering_analysis(**kwargs).candidate_curves
@@ -470,7 +470,7 @@ def test_clinical_support_csv_preserves_gene_strategy_evidence(tmp_path, referen
             for k, s, o in [(keys[0],"s1",3), (keys[0],"s2",1), (keys[1], LONG_READ_STRATEGY,12)]]
     _write_gzip(support, rows, list(rows[0]))
     _write_gzip(failures, [], ["source","scope","chrom","start","end"])
-    inputs = SimpleNamespace(derived_dir=tmp_path, variant_annotation_sources=[annotations], variant_strategy_support_tsvs=[support],
+    inputs = SimpleNamespace(derived_dir=tmp_path, variant_annotation_sources=[annotations], variant_strategy_support_sources=[support],
                              source_runs=[SimpleNamespace(prepared_cache_dir=None)], genes_tsvs=[references["genes_tsv"]],
                              target_features_tsvs=[references["target_features_tsv"]], annotation_failure_tsvs=[failures])
     variants = pd.DataFrame({"variant_key":keys,"pathogenic_subtype":["P","LP"]})

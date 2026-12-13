@@ -102,6 +102,8 @@ def parse_args() -> argparse.Namespace:
                         help="Keep reusable caches, or release newly owned intermediates after success.")
     parser.add_argument("--gdrive-disk-budget-gb", type=int, default=80,
                         help="Maximum owned restore/preparation workspace in GiB. Default: 80.")
+    parser.add_argument("--compact-legacy-prepared-support", action="store_true",
+                        help="Verify and remove duplicate TSV support from existing v3 Google Drive packs.")
     parser.add_argument("--duckdb-temp-limit-gb", type=int, default=None,
                         help="DuckDB spill limit per calculation in GiB; GDrive default is 16.")
     parser.add_argument(
@@ -348,6 +350,8 @@ def _run_report(args: argparse.Namespace) -> None:
         os.environ["GAPH_DUCKDB_TEMP_LIMIT"] = f"{args.duckdb_temp_limit_gb}GiB"
     archive_sources = None
     source_profile = None
+    if args.compact_legacy_prepared_support and not args.gdrive_run_id:
+        raise ValueError("--compact-legacy-prepared-support requires Google Drive archive inputs")
     if args.gdrive_run_id:
         from analytics.io.archive_sources import ArchiveSources
 
@@ -377,7 +381,8 @@ def _run_report(args: argparse.Namespace) -> None:
         )
         with source_profile.stage("Google Drive source preparation"):
             source_runs = validate_resolved_source_runs(
-                archive_sources.prepare(args.gdrive_run_id), clinvar_vcf=args.clinvar_vcf,
+                archive_sources.prepare(args.gdrive_run_id, compact_legacy_support=args.compact_legacy_prepared_support),
+                clinvar_vcf=args.clinvar_vcf,
             )
     else:
         source_runs = resolve_source_runs(args.run_dir, clinvar_vcf=args.clinvar_vcf)
@@ -538,7 +543,7 @@ def _build_report(
             target_features_path=inputs.target_features_tsvs,
             genes_path=inputs.genes_tsvs,
             annotation_failures_path=inputs.annotation_failure_tsvs,
-            variant_strategy_support_path=inputs.variant_strategy_support_tsvs,
+            variant_strategy_support_path=inputs.variant_strategy_support_sources,
             performance_profile=performance,
         )
         timing["details"] = "cache hit" if variant_summary.cache_hit else "cache miss"
@@ -683,18 +688,13 @@ def _build_report(
     with performance.stage("Basic filtering") as timing:
         basic_filtering = build_basic_filtering_analysis(
             variant_annotations_source=inputs.variant_annotation_sources,
-            variant_strategy_support_tsv=inputs.variant_strategy_support_tsvs,
+            variant_strategy_support_source=inputs.variant_strategy_support_sources,
             annotation_failures_tsv=inputs.annotation_failure_tsvs,
             analytics_dir=heavy_dir,
             genes_tsv=inputs.genes_tsvs,
             target_features_tsv=inputs.target_features_tsvs,
             strategies=strategies,
             cache_policy=args.cache_policy,
-            filter_support_source=(
-                [source.prepared_cache_dir.parent / "filter_support" / "manifest.json"
-                 for source in source_runs]
-                if all(source.prepared_cache_dir is not None for source in source_runs) else None
-            ),
         )
         timing["details"] = "cache hit" if basic_filtering.cache_hit else "cache miss"
         timing["metrics"] = {

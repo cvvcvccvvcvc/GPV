@@ -301,6 +301,7 @@ def test_variant_groups_keep_gene_specific_context_and_consequence(tmp_path: Pat
         result,
         str,
         None,
+        tmp_path,
     )
     built_summary = build_variant_summary(
         path,

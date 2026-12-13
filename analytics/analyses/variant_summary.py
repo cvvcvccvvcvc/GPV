@@ -14,10 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import duckdb
 import numpy as np
 import pandas as pd
 
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
 from analytics.io.performance import PerformanceProfile
+from analytics.io.variant_source import resolve_variant_table_source, sql_string, variant_source_sql
 from .variant_summary_aggregation import (
     VariantGroupedAggregation,
     aggregate_variant_groups,
@@ -370,6 +373,7 @@ def _write_summary_cache(
 def _add_pathogenic_strategy_support(
     path: Path | Sequence[Path] | None,
     variants: pd.DataFrame,
+    temp_dir: Path,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     variants = variants.copy()
     for column in ["support_ortholog_mean", "support_ortholog_min", "support_ortholog_max"]:
@@ -377,55 +381,42 @@ def _add_pathogenic_strategy_support(
     if path is None or variants.empty:
         return variants, pd.DataFrame(columns=PATHOGENIC_SUPPORT_COLUMNS)
 
-    keys = {str(value).encode() for value in variants["variant_id"]}
+    source = resolve_variant_table_source(path, required_columns={
+        "variant_key", "gene_id", "strategy", "alt_support_ortholog_count",
+    })
+    fields = [sql_string("") + f" AS {column}" if column not in source.columns else column
+              for column in PATHOGENIC_SUPPORT_COLUMNS]
+    keys = variants["variant_id"].astype(str).drop_duplicates().to_frame("variant_key")
+    with duckdb.connect() as connection:
+        threads = available_cpu_count()
+        connection.execute(f"SET threads={threads}")
+        configure_duckdb_memory(connection, threads)
+        connection.execute(f"SET temp_directory={sql_string(temp_dir)}")
+        connection.register("pathogenic_keys", keys)
+        matched = connection.execute(f"""
+            SELECT {', '.join(fields)} FROM {variant_source_sql(source)}
+            SEMI JOIN pathogenic_keys USING (variant_key)
+            ORDER BY variant_key, gene_id, strategy
+        """).fetchall()
     support: dict[str, list[int]] = defaultdict(list)
     support_rows: list[dict[str, object]] = []
-    for item in _paths(path):
-        with gzip.open(item, "rb") as handle:
-            header = handle.readline().rstrip(b"\r\n").split(b"\t")
-            required = [
-                b"variant_key",
-                b"gene_id",
-                b"strategy",
-                b"alt_support_ortholog_count",
-            ]
-            if any(column not in header for column in required):
-                raise ValueError(
-                    "Variant strategy support table needs variant_key, gene_id, strategy, "
-                    "and alt_support_ortholog_count."
-                )
-            indices = {
-                column: header.index(column.encode())
-                for column in PATHOGENIC_SUPPORT_COLUMNS
-                if column.encode() in header
-            }
-            key_index = indices["variant_key"]
-            count_index = indices["alt_support_ortholog_count"]
-            for line in handle:
-                fields = line.rstrip(b"\r\n").split(b"\t")
-                if (
-                    len(fields) <= max(key_index, count_index)
-                    or fields[key_index] not in keys
-                ):
-                    continue
+    for values in matched:
+        row = dict(zip(PATHOGENIC_SUPPORT_COLUMNS, values, strict=True))
+        try:
+            count = int(row["alt_support_ortholog_count"])
+        except (TypeError, ValueError):
+            continue
+        support[row["variant_key"]].append(count)
+        for column in PATHOGENIC_SUPPORT_COLUMNS:
+            value = row[column]
+            if column.endswith("_count"):
                 try:
-                    count = int(fields[count_index])
-                except ValueError:
-                    continue
-                key = fields[key_index].decode()
-                support[key].append(count)
-                row: dict[str, object] = {}
-                for column in PATHOGENIC_SUPPORT_COLUMNS:
-                    index = indices.get(column)
-                    value = fields[index].decode() if index is not None and index < len(fields) else ""
-                    if column.endswith("_count"):
-                        try:
-                            row[column] = int(value) if value else np.nan
-                        except ValueError:
-                            row[column] = np.nan
-                    else:
-                        row[column] = value
-                support_rows.append(row)
+                    row[column] = int(value)
+                except (TypeError, ValueError):
+                    row[column] = np.nan
+            elif value is None:
+                row[column] = ""
+        support_rows.append(row)
 
     for index, variant_id in variants["variant_id"].items():
         values = support.get(str(variant_id), [])
@@ -456,6 +447,7 @@ def _summary_from_grouped_aggregation(
     grouped: VariantGroupedAggregation,
     strategy_label: Callable[[str], str],
     variant_strategy_support_path: Path | Sequence[Path] | None,
+    temp_dir: Path,
 ) -> VariantSummary:
     strategies = list(grouped.masks.strategies)
     global_rows = _expand_strategy_masks(grouped.global_groups, grouped.masks.strategies)
@@ -606,6 +598,7 @@ def _summary_from_grouped_aggregation(
     pathogenic_rows, pathogenic_support_rows = _add_pathogenic_strategy_support(
         variant_strategy_support_path,
         grouped.pathogenic_rows,
+        temp_dir,
     )
     return VariantSummary(
         input_row_count=grouped.masks.input_row_count,
@@ -750,12 +743,10 @@ def _compute_variant_summary(
         for name, value in grouped.diagnostics.items():
             performance_profile.add_metric(f"duckdb_{name}", value)
     started = time.perf_counter()
-    summary = _summary_from_grouped_aggregation(
-        grouped,
-        strategy_label,
-        variant_strategy_support_path,
-
-    )
+    with tempfile.TemporaryDirectory(prefix=".pathogenic_support.", dir=work_dir) as temporary_dir:
+        summary = _summary_from_grouped_aggregation(
+            grouped, strategy_label, variant_strategy_support_path, Path(temporary_dir),
+        )
     if performance_profile is not None:
         performance_profile.add_metric(
             "summary_assembly_seconds",

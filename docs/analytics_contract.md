@@ -63,6 +63,11 @@ same `source-id`; archive location, transport, and cache retention do not alter
 scientific identity. This is a derived analytics input, not a synthetic pipeline
 run or an alternative pipeline evidence schema.
 
+Archived source packs expose variant annotations and exact strategy support as
+compressed Parquet blocks. The report reads the same support fields for Basic
+Filtering, the pathogenic summary, and clinical QC. Local runs provide support
+through the same table interface using the annotation-support TSV.
+
 Only the archive provider's own restored directories can be removed during
 preparation. Local `--run-dir` trees remain read-only. `keep` retains reusable
 prepared data and calculations. `discard` places new reusable data in a

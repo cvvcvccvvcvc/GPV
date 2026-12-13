@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import gzip
 import json
 import tempfile
 from collections.abc import Sequence
@@ -75,14 +73,13 @@ class BasicFilteringAnalysis:
 def build_basic_filtering_analysis(
     *,
     variant_annotations_source: Path | Sequence[Path],
-    variant_strategy_support_tsv: Path | Sequence[Path],
+    variant_strategy_support_source: Path | Sequence[Path],
     annotation_failures_tsv: Path | Sequence[Path],
     analytics_dir: Path,
     genes_tsv: Path | Sequence[Path],
     target_features_tsv: Path | Sequence[Path],
     strategies: list[str],
     cache_policy: str = "keep",
-    filter_support_source: Path | Sequence[Path] | None = None,
 ) -> BasicFilteringAnalysis:
     """Build context-specific candidate-retention and gnomAD threshold curves."""
 
@@ -90,7 +87,7 @@ def build_basic_filtering_analysis(
     if cache_policy == "keep":
         score_path, manifest_path, cache_hit = build_or_load_filter_score_store(
             variant_annotations_source=variant_annotations_source,
-            variant_strategy_support_tsv=variant_strategy_support_tsv,
+            variant_strategy_support_source=variant_strategy_support_source,
             annotation_failures_tsv=annotation_failures_tsv,
             analytics_dir=analytics_dir,
             strategies=strategies,
@@ -100,8 +97,8 @@ def build_basic_filtering_analysis(
     elif cache_policy == "discard":
         histograms = _stream_filter_data(
             variant_annotations_source=variant_annotations_source,
-            variant_strategy_support_tsv=variant_strategy_support_tsv,
-            filter_support_source=filter_support_source, annotation_failures_tsv=annotation_failures_tsv, grid=grid,
+            variant_strategy_support_source=variant_strategy_support_source,
+            annotation_failures_tsv=annotation_failures_tsv, grid=grid,
             analytics_dir=analytics_dir, genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
         )
         score_path = manifest_path = None
@@ -118,37 +115,32 @@ def build_basic_filtering_analysis(
     )
 
 
-def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_tsv,
-                        filter_support_source, annotation_failures_tsv, analytics_dir, genes_tsv, target_features_tsv, grid=None):
-    source, support_columns = _resolve_filter_sources(
-        variant_annotations_source, variant_strategy_support_tsv,
+def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_source,
+                        annotation_failures_tsv, analytics_dir, genes_tsv, target_features_tsv, grid=None):
+    source, support = _resolve_filter_sources(
+        variant_annotations_source, variant_strategy_support_source,
     )
     analytics_dir.mkdir(parents=True, exist_ok=True)
     histograms = []
     with tempfile.TemporaryDirectory(prefix=".filter_scores.", dir=analytics_dir) as temporary:
         scratch = Path(temporary)
-        if filter_support_source is None:
-            support = resolve_variant_table_source(variant_strategy_support_tsv, required_columns=set(support_columns))
+        if source.format != "parquet" or support.format != "parquet":
             prepare_parquet_dataset(source, scratch / "annotations", "basic-filter-annotations")
             prepare_parquet_dataset(support, scratch / "support", "basic-filter-support")
             source = resolve_variant_table_source(scratch / "annotations" / "manifest.json", required_columns=set(source.columns))
-            filter_support_source = scratch / "support" / "manifest.json"
-        if source.format != "parquet":
-            raise ValueError("Prepared support requires prepared variant inputs")
-        prepared_support = resolve_variant_table_source(filter_support_source, required_columns=set(support_columns))
+            support = resolve_variant_table_source(scratch / "support" / "manifest.json", required_columns=set(support.columns))
         blocks = variant_source_blocks(source)
-        support_blocks = {block.identity["block"]: block for block in variant_source_blocks(prepared_support)}
+        support_blocks = {block.identity["block"]: block for block in variant_source_blocks(support)}
         if {name for name, block in support_blocks.items() if block.row_count} - {block.identity["block"] for block in blocks}:
             raise ValueError("Prepared support contains blocks absent from variant annotations")
         for index, block in enumerate(blocks, 1):
-            support = support_blocks.get(block.identity["block"])
-            if support is None:
+            block_support = support_blocks.get(block.identity["block"])
+            if block_support is None:
                 continue
             print(f"Filter summary block {index}/{len(blocks)}", flush=True)
             with _filter_score_connection(
-                source=block, support_path=variant_strategy_support_tsv,
-                support_columns=support_columns, annotation_failures_tsv=annotation_failures_tsv,
-                temp_dir=scratch / "duckdb", prepared_support=support,
+                source=block, support=block_support, annotation_failures_tsv=annotation_failures_tsv,
+                temp_dir=scratch / "duckdb",
                 genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
             ) as connection:
                 histograms.append(_filter_score_histograms(connection, "filter_scores", grid=grid))
@@ -162,7 +154,7 @@ def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_
 def build_or_load_filter_score_store(
     *,
     variant_annotations_source: Path | Sequence[Path],
-    variant_strategy_support_tsv: Path | Sequence[Path],
+    variant_strategy_support_source: Path | Sequence[Path],
     annotation_failures_tsv: Path | Sequence[Path],
     analytics_dir: Path,
     strategies: list[str],
@@ -171,17 +163,16 @@ def build_or_load_filter_score_store(
 ) -> tuple[Path, Path, bool]:
     """Materialize one bounded-width allele/strategy table for all filter views."""
 
-    source, support_columns = _resolve_filter_sources(
-        variant_annotations_source, variant_strategy_support_tsv,
+    source, support = _resolve_filter_sources(
+        variant_annotations_source, variant_strategy_support_source,
     )
-    support_paths = _paths(variant_strategy_support_tsv)
     outdir = analytics_dir / "basic_filtering"
     score_path = outdir / "filter_scores.parquet"
     manifest_path = outdir / "manifest.json"
     expected_inputs = {
         "schema_version": FILTER_SCORE_SCHEMA_VERSION,
         "variant_source": source.identity,
-        "strategy_support": [path_metadata(path) for path in support_paths],
+        "strategy_support": support.identity,
         "annotation_failures": [
             path_metadata(path) for path in _paths(annotation_failures_tsv)
         ],
@@ -206,8 +197,7 @@ def build_or_load_filter_score_store(
     with tempfile.TemporaryDirectory(prefix=".filter_scores.", dir=outdir) as temporary:
         row_count = _build_filter_score_store(
             source=source,
-            support_path=variant_strategy_support_tsv,
-            support_columns=support_columns,
+            support=support,
             annotation_failures_tsv=annotation_failures_tsv,
             score_path=score_path,
             temp_dir=Path(temporary),
@@ -223,39 +213,24 @@ def build_or_load_filter_score_store(
     return score_path, manifest_path, False
 
 
-def _resolve_filter_sources(variant_annotations_source, variant_strategy_support_tsv):
+def _resolve_filter_sources(variant_annotations_source, variant_strategy_support_source):
     source = resolve_variant_table_source(
         variant_annotations_source,
         required_columns={"variant_key", "gene_id", "event_type", "lookup_status", "gnomad_af",
                           "vep_status", "vep_consequence_terms"},
     )
-    support_paths = _paths(variant_strategy_support_tsv)
-    support_columns = _read_header(support_paths[0])
-    if any(_read_header(path) != support_columns for path in support_paths[1:]):
-        raise ValueError("Variant strategy support columns differ across source runs")
-    required_support = {
-        "variant_key",
-        "gene_id",
-        "strategy",
-        "alt_support_ortholog_count",
-        "human_lineage_depth",
-        "snv_indel_clearance_bp",
-        "ortholog_support_profile",
-    }
-    missing = required_support - set(support_columns)
-    if missing:
-        raise ValueError(
-            f"Variant strategy support {variant_strategy_support_tsv} missing columns: "
-            + ", ".join(sorted(missing))
-        )
-    return source, support_columns
+    support = resolve_variant_table_source(
+        variant_strategy_support_source,
+        required_columns={"variant_key", "gene_id", "strategy", "alt_support_ortholog_count",
+                          "human_lineage_depth", "snv_indel_clearance_bp", "ortholog_support_profile"},
+    )
+    return source, support
 
 
 def _build_filter_score_store(
     *,
     source,
-    support_path: Path | Sequence[Path],
-    support_columns: list[str],
+    support,
     annotation_failures_tsv: Path | Sequence[Path],
     score_path: Path,
     temp_dir: Path,
@@ -272,7 +247,7 @@ def _build_filter_score_store(
     temporary_path.unlink(missing_ok=True)
     try:
         with _filter_score_connection(
-            source=source, support_path=support_path, support_columns=support_columns,
+            source=source, support=support,
             annotation_failures_tsv=annotation_failures_tsv, temp_dir=temp_dir,
             genes_tsv=genes_tsv, target_features_tsv=target_features_tsv,
         ) as connection:
@@ -296,8 +271,8 @@ def candidate_position_sql() -> str:
 
 
 @contextmanager
-def _filter_score_connection(*, source, support_path, support_columns, annotation_failures_tsv,
-                             temp_dir, genes_tsv, target_features_tsv, prepared_support=None):
+def _filter_score_connection(*, source, support, annotation_failures_tsv,
+                             temp_dir, genes_tsv, target_features_tsv):
     repaired_status = "gnomad_lookup_status" if "gnomad_lookup_status" in source.columns else "''"
     thread_count = available_cpu_count()
     with duckdb.connect() as connection:
@@ -312,11 +287,7 @@ def _filter_score_connection(*, source, support_path, support_columns, annotatio
         connection.execute(
             f"CREATE VIEW variant_source_rows AS SELECT * FROM {variant_source_sql(source)}"
         )
-        support_sql = (
-            variant_source_sql(prepared_support) if prepared_support is not None
-            else _support_source_sql(support_path, support_columns)
-        )
-        connection.execute(f"CREATE VIEW strategy_support_rows AS SELECT * FROM {support_sql}")
+        connection.execute(f"CREATE VIEW strategy_support_rows AS SELECT * FROM {variant_source_sql(support)}")
 
         failed = (
             "EXISTS (SELECT 1 FROM gnomad_failures f WHERE f.chrom = key_chrom "
@@ -523,25 +494,6 @@ def candidate_curves_from_histograms(histograms: pd.DataFrame) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows, columns=columns)
-
-
-def _support_source_sql(
-    path: Path | Sequence[Path],
-    columns: list[str],
-) -> str:
-    schema = "{" + ",".join(f"{sql_string(column)}:'VARCHAR'" for column in columns) + "}"
-    paths = "[" + ",".join(sql_string(item) for item in _paths(path)) + "]"
-    return (
-        f"read_csv({paths}, delim='\\t', header=true, columns={schema}, "
-        "auto_detect=false, compression='auto', parallel=true, "
-        "nullstr='__GAPH_NULL_SENTINEL__')"
-    )
-
-
-def _read_header(path: Path) -> list[str]:
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", newline="") as handle:
-        return next(csv.reader(handle, delimiter="\t"))
 
 
 def _paths(value: Path | Sequence[Path]) -> tuple[Path, ...]:

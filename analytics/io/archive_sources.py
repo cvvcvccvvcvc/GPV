@@ -7,23 +7,28 @@ import json
 import os
 import re
 import shutil
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
+
+import duckdb
 
 from analytics.io.alignment_aggregates import resolve_alignment_aggregate_paths
 from analytics.io.annotation_support import resolve_annotation_support_paths
 from analytics.io.artifacts import content_identity, write_json_atomic
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
 from analytics.io.performance import PerformanceProfile, profile_stage
 from analytics.io.run_inputs import SourceRun, _resolve_source_run
 from analytics.io.taxonomy_summary import resolve_taxonomy_summary_path
 from analytics.io.variant_blocks import prepare_parquet_dataset
-from analytics.io.variant_source import resolve_variant_table_source
+from analytics.io.variant_source import resolve_variant_table_source, variant_source_sql
 from run_archiving.archive import build_snapshot, read_archive_manifest, restore_run
 from run_archiving.rclone import RcloneClient, validate_remote_root
 
 
-PREPARATION_VERSION = 3
+PREPARATION_VERSION = 4
 PACK_SCHEMA = "gaph_prepared_report_source_v1"
+SUPPORT_TSV = "derived/annotation_support/variant_strategy_support.tsv.gz"
+SUPPORT_MANIFEST = "derived/annotation_support/manifest.json"
 PATH_FIELDS = {
     "root_manifest_json", "fetch_manifest_json", "genes_tsv", "target_features_tsv",
     "target_sequences_dir", "taxonomy_tsv", "orthologs_selected_tsv",
@@ -68,7 +73,7 @@ class ArchiveSources:
         self.owned: list[Path] = []
         self.performance_profile = performance_profile
 
-    def prepare(self, run_ids: list[str]) -> tuple[SourceRun, ...]:
+    def prepare(self, run_ids: list[str], *, compact_legacy_support: bool = False) -> tuple[SourceRun, ...]:
         if not run_ids or len(set(run_ids)) != len(run_ids):
             raise ValueError("GDrive run IDs must be nonempty and unique")
         for run_id in run_ids:
@@ -84,6 +89,10 @@ class ArchiveSources:
             self.owned.append(owner)
             receipt = pack / "prepared_source.json"
             if receipt.is_file():
+                if compact_legacy_support:
+                    with profile_stage(self.performance_profile, f"Compact prepared support [{run_id}]") as timing:
+                        released = compact_prepared_support(pack, archive["tree_sha256"])
+                        timing["metrics"] = {"released_bytes": released}
                 source = load_prepared_source(pack, archive["tree_sha256"])
                 self._remove_owned(owner / "restore" / run_id)
                 print(f"Prepared source cache hit: {run_id}", flush=True)
@@ -177,11 +186,11 @@ def prepare_source_pack(source: SourceRun, destination: Path, *, workers: int, g
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source.run_dir / relative, target)
     prepare_variant_parquet(source, destination / "variant_rows")
-    support = resolve_variant_table_source(
-        derived / "annotation_support" / "variant_strategy_support.tsv.gz",
-        required_columns={"variant_key"},
-    )
+    support = resolve_variant_table_source(destination / SUPPORT_TSV, required_columns={"variant_key"})
+    rows = json.loads((destination / SUPPORT_MANIFEST).read_text())["variant_strategy_support"]["row_count"]
+    support = replace(support, row_count=rows)
     prepare_parquet_dataset(support, destination / "filter_support", source.source_id + ":support")
+    shutil.rmtree((destination / SUPPORT_TSV).parent)
     if gnomad_reannotation is not None:
         shutil.rmtree(destination / "repair")
 
@@ -208,27 +217,7 @@ def source_payload(source: SourceRun) -> dict:
 
 def load_prepared_source(directory: Path, archive_tree_sha256: str) -> SourceRun:
     payload = json.loads((directory / "prepared_source.json").read_text())
-    if (
-        payload.get("schema") != PACK_SCHEMA
-        or payload.get("preparation_version") != PREPARATION_VERSION
-        or payload.get("archive_tree_sha256") != archive_tree_sha256
-    ):
-        raise ValueError(f"Prepared source identity mismatch: {directory}")
-    observed = {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()}
-    if directory.is_symlink() or any(p.is_symlink() for p in directory.rglob("*")):
-        raise ValueError(f"Prepared source must not contain symlinks: {directory}")
-    if observed != set(payload["outputs"]) | {"prepared_source.json"}:
-        raise ValueError(f"Prepared source membership changed: {directory}")
-    for relative, expected in payload["outputs"].items():
-        path = directory / relative
-        path.resolve().relative_to(directory.resolve())
-        stat = path.stat()
-        if stat.st_size != expected["size_bytes"]:
-            raise ValueError(f"Prepared source file changed: {path}")
-        if stat.st_mtime_ns != expected["mtime_ns"] and content_identity(path) != {
-            k: expected[k] for k in ("size_bytes", "sha256")
-        }:
-            raise ValueError(f"Prepared source checksum mismatch: {path}")
+    _validate_prepared_receipt(directory, payload, archive_tree_sha256, PREPARATION_VERSION)
     values = dict(payload["source"])
     for key in PATH_FIELDS:
         values[key] = directory / values[key]
@@ -239,3 +228,89 @@ def load_prepared_source(directory: Path, archive_tree_sha256: str) -> SourceRun
         run_dir=directory, prepared_cache_dir=directory / "derived",
         archive_uri=payload["archive_uri"], **values,
     )
+
+
+def _validate_prepared_receipt(directory, payload, archive_tree_sha256, version, *, removable=()) -> None:
+    if (
+        payload.get("schema") != PACK_SCHEMA
+        or payload.get("preparation_version") != version
+        or payload.get("archive_tree_sha256") != archive_tree_sha256
+    ):
+        raise ValueError(f"Prepared source identity mismatch: {directory}")
+    observed = {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()}
+    if directory.is_symlink() or any(p.is_symlink() for p in directory.rglob("*")):
+        raise ValueError(f"Prepared source must not contain symlinks: {directory}")
+    if observed - set(removable) != set(payload["outputs"]) | {"prepared_source.json"}:
+        raise ValueError(f"Prepared source membership changed: {directory}")
+    for relative, expected in payload["outputs"].items():
+        _verify_prepared_file(directory, relative, expected)
+
+
+def _verify_prepared_file(directory, relative, expected):
+    path = directory / relative
+    path.resolve().relative_to(directory.resolve())
+    stat = path.stat()
+    if stat.st_size != expected["size_bytes"]:
+        raise ValueError(f"Prepared source file changed: {path}")
+    if stat.st_mtime_ns != expected["mtime_ns"] and content_identity(path) != {
+        k: expected[k] for k in ("size_bytes", "sha256")
+    }:
+        raise ValueError(f"Prepared source checksum mismatch: {path}")
+
+
+def compact_prepared_support(directory: Path, archive_tree_sha256: str) -> int:
+    """Explicitly migrate a verified v3 pack while holding the report root lock."""
+    receipt = directory / "prepared_source.json"
+    payload = json.loads(receipt.read_text())
+    if payload.get("preparation_version") == PREPARATION_VERSION:
+        return 0
+    if payload.get("preparation_version") != 3 or SUPPORT_TSV not in payload.get("outputs", {}):
+        raise ValueError(f"Unsupported pack for support compaction: {directory}")
+    remove = {path: payload["outputs"][path] for path in (SUPPORT_TSV, SUPPORT_MANIFEST)
+              if path in payload["outputs"]}
+    compact = {**payload, "preparation_version": PREPARATION_VERSION,
+               "outputs": {p: metadata for p, metadata in payload["outputs"].items() if p not in remove}}
+    # This receipt is outside the pack so regular readers still enforce exact membership.
+    pending = directory.with_name(f".{directory.name}.support-compaction.json")
+    if pending.exists():
+        if pending.is_symlink() or json.loads(pending.read_text()) != compact:
+            raise ValueError(f"Invalid support compaction receipt: {pending}")
+    else:
+        _validate_prepared_receipt(directory, payload, archive_tree_sha256, 3)
+        _verify_equivalent_support(directory)
+        write_json_atomic(pending, compact)
+    _validate_prepared_receipt(directory, compact, archive_tree_sha256, PREPARATION_VERSION, removable=remove)
+    released = 0
+    for path, metadata in remove.items():
+        member = directory / path
+        if member.exists():
+            _verify_prepared_file(directory, path, metadata)
+            member.unlink()
+            released += metadata["size_bytes"]
+    pending.replace(receipt)
+    print(f"Compacted prepared support for {directory.name}: released {released} bytes", flush=True)
+    return released
+
+
+def _verify_equivalent_support(directory):
+    original = resolve_variant_table_source(directory / SUPPORT_TSV, required_columns={"variant_key"})
+    compact = resolve_variant_table_source(directory / "filter_support" / "manifest.json", required_columns=set(original.columns))
+    if original.columns != compact.columns:
+        raise ValueError(f"Compacted support columns differ: {directory}")
+    fields = ", ".join('"' + field.replace('"', '""') + '"' for field in original.columns)
+    # Four additive SHA-256 limbs and the row count preserve multiplicity in the
+    # comparison while allowing the partitioned rows to occur in either order.
+    totals = ", ".join(f"sum(cast('0x' || substr(digest, {start}, 16) AS UBIGINT))"
+                       for start in range(1, 65, 16))
+    with duckdb.connect() as connection:
+        threads = available_cpu_count()
+        connection.execute(f"SET threads={threads}")
+        configure_duckdb_memory(connection, threads)
+        connection.execute("SET temp_directory=''")
+        fingerprints = [connection.execute(f"""
+            SELECT count(*), {totals} FROM (
+                SELECT sha256(to_json(list_value({fields}))) AS digest FROM {variant_source_sql(source)}
+            )
+        """).fetchone() for source in (original, compact)]
+    if fingerprints[0] != fingerprints[1] or fingerprints[1][0] != compact.row_count:
+        raise ValueError(f"Compacted support data differs from the original table: {directory}")

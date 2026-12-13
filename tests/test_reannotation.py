@@ -189,6 +189,9 @@ def test_conflict_evidence_survives_preparation_and_discard(tmp_path, archived, 
     def support(*args, analytics_dir, **kwargs):
         _table(analytics_dir / 'annotation_support/variant_strategy_support.tsv.gz',
                ['variant_key'], [{'variant_key': '1:2:A>G'}])
+        (analytics_dir / 'annotation_support/manifest.json').write_text(
+            json.dumps({'variant_strategy_support': {'row_count': 1}})
+        )
     monkeypatch.setattr(archive_sources, 'resolve_annotation_support_paths', support)
     pack = tmp_path / 'prepared'
     archive_sources.prepare_source_pack(source, pack, workers=1, gnomad_reannotation=snapshot)
@@ -230,7 +233,7 @@ def test_summary_and_filtering_match_raw_and_materialized_supplements(tmp_path, 
         if len([r for r in records if r['pos'] == 2]) > 1:
             assert result.gnomad_af_summary.empty
         scores, _, _ = build_or_load_filter_score_store(variant_annotations_source=path,
-            variant_strategy_support_tsv=support, annotation_failures_tsv=source.annotation_failures_tsv,
+            variant_strategy_support_source=support, annotation_failures_tsv=source.annotation_failures_tsv,
             analytics_dir=tmp_path / f'filter{index}', strategies=['s1'],
             genes_tsv=source.genes_tsv, target_features_tsv=source.target_features_tsv)
         with duckdb.connect() as con:

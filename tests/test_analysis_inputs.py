@@ -95,6 +95,7 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
                     rows = [{"variant_key": "1:101:A>G", "gene_id": "1", "strategy": "s1",
                              "alt_support_ortholog_count": "1", "human_lineage_depth": "0"}]
                     pd.DataFrame(rows).to_csv(path / name, sep="\t", index=False, compression="gzip")
+                    _json(path / "manifest.json", {"variant_strategy_support": {"row_count": len(rows)}})
                 else:
                     (path / name).write_bytes(b"derived")
         return build
@@ -109,6 +110,7 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
     )
     prepared = manager.prepare(["batch_001"])[0]
     assert original.exists() and not restored[0].exists()
+    assert not (prepared.run_dir / archive_module.SUPPORT_TSV).exists()
     assert prepared.source_id == original_source.source_id
     assert prepared.requested_gene_ids == original_source.requested_gene_ids
     raw = resolve_variant_table_source(original_source.variant_annotations_source, required_columns=set())
@@ -168,6 +170,52 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
     manager.cache_policy = "discard"
     manager.finish()
     assert original.exists() and not prepared.run_dir.exists()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_compact_prepared_support_checks_values_and_resumes(tmp_path, monkeypatch, changed):
+    from analytics.io import archive_sources as archives
+    from analytics.io.variant_blocks import prepare_parquet_dataset
+    from analytics.io.variant_source import resolve_variant_table_source
+
+    pack = tmp_path / "batch_001"
+    tsv = pack / archives.SUPPORT_TSV
+    fields = ["variant_key", "gene_id", "alt_support_ortholog_count", "ortholog_support_profile"]
+    rows = [dict(zip(fields, ("1:2:A>G", "1", "3", "4:500:3")))] * 2
+    _table(tsv, fields, rows)
+    source = tsv
+    if changed:
+        source = tmp_path / "changed.tsv.gz"
+        _table(source, fields, [rows[0], {**rows[1], "ortholog_support_profile": "4:400:3"}])
+    prepare_parquet_dataset(resolve_variant_table_source(source, required_columns=set(fields)),
+                            pack / "filter_support", "source:support")
+    outputs = {str(p.relative_to(pack)): {**content_identity(p), "mtime_ns": p.stat().st_mtime_ns}
+               for p in pack.rglob("*") if p.is_file()}
+    tree = "a" * 64
+    receipt = pack / "prepared_source.json"
+    _json(receipt, {"schema": archives.PACK_SCHEMA, "preparation_version": 3,
+                    "archive_tree_sha256": tree, "outputs": outputs})
+    if changed:
+        with pytest.raises(ValueError, match="support data differs"):
+            archives.compact_prepared_support(pack, tree)
+        assert tsv.is_file()
+        return
+
+    replace = Path.replace
+    with monkeypatch.context() as patch:
+        def fail_commit(path, target):
+            if target == receipt:
+                raise OSError("interrupted before receipt was committed")
+            return replace(path, target)
+        patch.setattr(Path, "replace", fail_commit)
+        with pytest.raises(OSError, match="interrupted"):
+            archives.compact_prepared_support(pack, tree)
+    assert not tsv.exists()
+    archives.compact_prepared_support(pack, tree)
+    current = json.loads(receipt.read_text())
+    assert current["preparation_version"] == archives.PREPARATION_VERSION
+    assert archives.SUPPORT_TSV not in current["outputs"]
+    assert current["outputs"] == {k: v for k, v in outputs.items() if k != archives.SUPPORT_TSV}
 
 
 def test_archive_source_checks_budget_before_downloading(tmp_path, monkeypatch):

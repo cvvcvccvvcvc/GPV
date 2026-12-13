@@ -22,7 +22,7 @@ from analytics.analyses.variant_summary_aggregation import (
 from analytics.io.allele_evidence import allele_evidence_conflict_sql
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
 from analytics.io.alignment_aggregates import AlignmentAggregatePaths, resolve_alignment_aggregate_paths
-from analytics.io.annotation_support import AnnotationSupportPaths, resolve_annotation_support_paths
+from analytics.io.annotation_support import resolve_annotation_support_paths
 from analytics.io.artifacts import content_identity, write_json_atomic
 from analytics.io.evidence_verification import verify_source_evidence
 from analytics.io.performance import PerformanceProfile, profile_stage
@@ -95,7 +95,7 @@ class AnalysisInputs:
     target_features_tsvs: tuple[Path, ...]
     target_sequence_dirs: tuple[Path, ...]
     variant_annotation_sources: tuple[Path, ...]
-    variant_strategy_support_tsvs: tuple[Path, ...]
+    variant_strategy_support_sources: tuple[Path, ...]
     annotation_failure_tsvs: tuple[Path, ...]
     feature_coverage_tsvs: tuple[Path, ...]
     strategy_summary_tsvs: tuple[Path, ...]
@@ -238,7 +238,7 @@ def build_analysis_inputs(
     _validate_shared_allele_evidence(source_runs, derived_dir)
 
     alignment_paths = []
-    annotation_paths = []
+    support_sources = []
     taxonomy_paths = []
     for source in source_runs:
         source_cache = (
@@ -253,9 +253,7 @@ def build_analysis_inputs(
                 source_cache / "alignment_aggregates" / "strategy_summary.tsv.gz",
                 source_cache / "alignment_aggregates" / "feature_coverage.tsv.gz",
             ))
-            annotation_paths.append(AnnotationSupportPaths(
-                source_cache / "annotation_support" / "variant_strategy_support.tsv.gz",
-            ))
+            support_sources.append(source.run_dir / "filter_support" / "manifest.json")
             taxonomy_paths.append(source_cache / "taxonomy_summary" / "taxonomy_summary.tsv.gz")
             continue
         with profile_stage(
@@ -282,7 +280,7 @@ def build_analysis_inputs(
                     else None
                 ),
             )
-        annotation_paths.append(annotation_path)
+        support_sources.append(annotation_path.variant_strategy_support_tsv)
         with profile_stage(
             performance_profile,
             f"Taxonomy summary [{source.run_dir.name}]",
@@ -317,9 +315,7 @@ def build_analysis_inputs(
         variant_annotation_sources=tuple(
             source.variant_annotations_source for source in source_runs
         ),
-        variant_strategy_support_tsvs=tuple(
-            value.variant_strategy_support_tsv for value in annotation_paths
-        ),
+        variant_strategy_support_sources=tuple(support_sources),
         annotation_failure_tsvs=tuple(
             source.annotation_failures_tsv for source in source_runs
         ),
@@ -456,21 +452,15 @@ def validate_report_inputs(inputs: AnalysisInputs) -> None:
                 "event_count",
             },
         ),
-        (
-            inputs.variant_strategy_support_tsvs,
-            {
-                "variant_key",
-                "gene_id",
-                "strategy",
-                "alt_support_row_count",
-                "alt_support_ortholog_count",
-                "human_lineage_depth",
-            },
-        ),
     ]
     for paths, required in contracts:
         for path in paths:
             _require_header(path, required)
+    resolve_variant_table_source(
+        inputs.variant_strategy_support_sources,
+        required_columns={"variant_key", "gene_id", "strategy", "alt_support_row_count",
+                          "alt_support_ortholog_count", "human_lineage_depth"},
+    )
     _require_header(
         inputs.taxonomy_summary_tsv,
         {

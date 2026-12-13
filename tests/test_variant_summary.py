@@ -262,6 +262,16 @@ def test_variant_summary_adds_per_strategy_pathogenic_support(tmp_path: Path) ->
     assert row["support_ortholog_mean"] == 5.0
     assert row["support_ortholog_min"] == 3
     assert row["support_ortholog_max"] == 7
+    from analytics.io.variant_blocks import prepare_parquet_dataset
+    from analytics.io.variant_source import resolve_variant_table_source
+
+    parquet = tmp_path / "prepared_support"
+    prepare_parquet_dataset(resolve_variant_table_source(support, required_columns={"variant_key"}),
+                            parquet, "fixture:support")
+    compact = build_variant_summary(annotations, tmp_path / "compact", strategy_label=str,
+                                    variant_strategy_support_path=parquet / "manifest.json")
+    pd.testing.assert_frame_equal(summary.pathogenic_rows, compact.pathogenic_rows)
+    pd.testing.assert_frame_equal(summary.pathogenic_support_rows, compact.pathogenic_support_rows)
 
 
 def test_variant_summary_retains_all_pathogenic_detail_rows(tmp_path: Path) -> None:
