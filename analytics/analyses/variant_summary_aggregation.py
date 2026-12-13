@@ -15,7 +15,7 @@ import pandas as pd
 from analytics.analyses.target_context import read_disjoint_contexts
 from analytics.vep.consequences import UNANNOTATED_CONSEQUENCE
 from analytics.io.allele_evidence import materialize_allele_evidence
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.variant_source import resolve_variant_table_source, variant_source_sql, variant_source_blocks
 from .statistics import weighted_quantiles
 from genomics.variants import (
@@ -161,7 +161,7 @@ def aggregate_strategy_masks(
         connection.execute("SET preserve_insertion_order=false")
         if temp_dir is not None:
             temp_dir.mkdir(parents=True, exist_ok=True)
-            connection.execute(f"SET temp_directory={_sql_string(temp_dir)}")
+            set_duckdb_temp_directory(connection, temp_dir)
         configure_duckdb_memory(connection, thread_count)
         connection.execute(f"CREATE VIEW source_rows AS SELECT * FROM {_source_sql(source)}")
         input_row_count, missing_keys, missing_strategies = connection.execute(
@@ -262,7 +262,7 @@ def aggregate_variant_groups(
         connection.execute("SET preserve_insertion_order=false")
         if temp_dir is not None:
             temp_dir.mkdir(parents=True, exist_ok=True)
-            connection.execute(f"SET temp_directory={_sql_string(temp_dir)}")
+            set_duckdb_temp_directory(connection, temp_dir)
         diagnostics.update(configure_duckdb_memory(connection, thread_count))
         diagnostics["max_temp_directory_size"] = str(
             connection.execute(

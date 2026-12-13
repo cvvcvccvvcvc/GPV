@@ -231,6 +231,7 @@ def test_local_vep_preflight_runs_before_workspace_resolution(
         cache_policy="keep",
         duckdb_temp_limit_gb=None,
         compact_legacy_prepared_support=False,
+        local_scratch=None,
         vep_release=None,
         vep_backend="local",
         vep_executable="vep",

@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
@@ -54,6 +56,7 @@ from analytics.io.calculation_identity import (
 )
 from analytics.io.performance import PerformanceProfile
 from analytics.io.root_lock import analytics_root_lock
+from analytics.io.duckdb import LOCAL_SCRATCH_ENV
 from analytics.reporting.clinical_filter_data import union_filter_data
 from analytics.analyses.basic_filtering import LONG_READ_STRATEGY
 from analytics.reporting.components import strategy_label
@@ -106,6 +109,8 @@ def parse_args() -> argparse.Namespace:
                         help="Verify and remove duplicate TSV support from existing v3 Google Drive packs.")
     parser.add_argument("--duckdb-temp-limit-gb", type=int, default=None,
                         help="DuckDB spill limit per calculation in GiB; GDrive default is 16.")
+    parser.add_argument("--local-scratch", type=Path,
+                        help="Compute-node directory for temporary support spools and DuckDB spill.")
     parser.add_argument(
         "--clinvar-vcf",
         type=Path,
@@ -310,7 +315,14 @@ def _require_local_vep_runtime(
 def main() -> None:
     args = parse_args()
     args.analytics_root = resolve_analytics_root(args.analytics_root, args.run_dir or [])
-    with analytics_root_lock(args.analytics_root):
+    with ExitStack() as stack:
+        stack.enter_context(analytics_root_lock(args.analytics_root))
+        if args.local_scratch is not None:
+            scratch = args.local_scratch.resolve(strict=True)
+            private = stack.enter_context(TemporaryDirectory(prefix="gaph-report-", dir=scratch))
+            os.environ[LOCAL_SCRATCH_ENV] = private
+            stack.callback(os.environ.pop, LOCAL_SCRATCH_ENV, None)
+            print(f"Node-local report scratch: {private}", flush=True)
         _run_report(args)
 
 

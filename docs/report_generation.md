@@ -150,11 +150,16 @@ user allocation after references, environments, existing caches, and reports.
    preparation scratch, calculation spill and output. Set the workspace budget
    (`--gdrive-disk-budget-gb`) and per-calculation spill cap
    (`--duckdb-temp-limit-gb`) separately.
-3. Budget Slurm RAM for the main DuckDB queries and for simultaneous support
+3. If the node has verified local space, `--local-scratch` places temporary
+   support spools and DuckDB spill there. Checkpoints and final artifacts stay
+   in the analytics root. A quota error while writing a support spool occurs
+   outside DuckDB's spill limit. Reduce simultaneous support workers if local
+   space is tight.
+4. Budget Slurm RAM for the main DuckDB queries and for simultaneous support
    workers. For a worker OOM, raise `GAPH_ANALYTICS_DUCKDB_MEMORY_LIMIT` or
    reduce `--annotation-support-workers`. The worker cap is independent of
    Slurm RAM and the main DuckDB cap.
-4. After a substantial analytics change, run one representative large batch
+5. After a substantial analytics change, run one representative large batch
    through HTML rendering. Queue the full run with `--slurm-afterok` on the same
    revision. If Slurm reports `DependencyNeverSatisfied`, replace the blocked
    submission with a dependency on the retry.

@@ -20,7 +20,7 @@ from analytics.analyses.variant_summary_aggregation import (
     resolve_variant_aggregation_source,
 )
 from analytics.io.allele_evidence import allele_evidence_conflict_sql
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.alignment_aggregates import AlignmentAggregatePaths, resolve_alignment_aggregate_paths
 from analytics.io.annotation_support import resolve_annotation_support_paths
 from analytics.io.artifacts import content_identity, write_json_atomic
@@ -810,7 +810,7 @@ def _validate_shared_allele_evidence(
                 connection.execute(f"SET threads={threads}")
                 configure_duckdb_memory(connection, threads)
                 connection.execute("SET preserve_insertion_order=false")
-                connection.execute(f"SET temp_directory={sql_string(temporary)}")
+                set_duckdb_temp_directory(connection, Path(temporary))
                 connection.execute(
                     f"CREATE VIEW source_rows AS SELECT * FROM {variant_source_sql(block)}"
                 )

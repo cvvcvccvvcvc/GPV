@@ -14,7 +14,7 @@ from genomics.gnomad_cache import tiles_for_region
 from genomics.variants import (build_context_index, contexts_for_variant, load_target_contexts,
                                normalize_vcf_key_for_context)
 from reannotation.store import atomic_json, digest, load_snapshot, tile_key
-from analytics.io.duckdb import configure_duckdb_memory
+from analytics.io.duckdb import configure_duckdb_memory, set_duckdb_temp_directory
 
 VIEW_SCHEMA = "gaph_gnomad_repaired_view_v1"
 CONFLICTS_FILENAME = "gnomad_supplement_conflicts.parquet"
@@ -68,7 +68,7 @@ def prepare_repaired_source(source, snapshot: Path, cache_root: Path):
                                          f"{chrom}:{pos}:{ref}>{alt}", sha, tile])
     with duckdb.connect() as connection:
         configure_duckdb_memory(connection, 1)
-        connection.execute("SET temp_directory=?", [str(output / "spill")])
+        set_duckdb_temp_directory(connection, output / "spill")
         connection.read_csv(str(temporary), delimiter="\t", header=True, all_varchar=True).create_view("aliases")
         connection.execute("CREATE TEMP TABLE resolved AS SELECT variant_key, "
                            "min(gnomad_af) IS DISTINCT FROM max(gnomad_af) OR "

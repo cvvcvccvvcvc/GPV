@@ -10,7 +10,7 @@ import duckdb
 import pandas as pd
 
 from analytics.io.allele_evidence import materialize_allele_evidence
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.variant_source import (
     VariantTableSource,
     resolve_variant_table_source,
@@ -48,7 +48,7 @@ class CandidateAlleleStore:
             self.connection.execute("SET preserve_insertion_order=false")
             self.connection.execute("SET enable_progress_bar=false")
             temp_dir.mkdir(parents=True, exist_ok=True)
-            self.connection.execute(f"SET temp_directory={sql_string(temp_dir)}")
+            set_duckdb_temp_directory(self.connection, temp_dir)
             self._register_failed_regions(annotation_failures_path)
             self._build_alleles()
             observed_rows = int(

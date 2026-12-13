@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+from pathlib import Path
 
 from analytics.io.variant_source import sql_string
 
 
 DUCKDB_MEMORY_LIMIT_ENV = "GAPH_DUCKDB_MEMORY_LIMIT"
 DUCKDB_MEMORY_FRACTION = 0.5
+LOCAL_SCRATCH_ENV = "GAPH_ANALYTICS_JOB_SCRATCH"
 
 _MEMORY_SETTING = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*([KMGT]i?B)$", re.IGNORECASE)
 _MEMORY_UNITS = {
@@ -31,6 +34,14 @@ def available_cpu_count() -> int:
     if allocated and allocated.isdigit() and int(allocated) > 0:
         return int(allocated)
     return os.cpu_count() or 1
+
+
+def set_duckdb_temp_directory(connection, path: Path) -> None:
+    scratch = os.environ.get(LOCAL_SCRATCH_ENV)
+    if scratch:
+        identity = hashlib.sha256(os.fsencode(path)).hexdigest()[:20]
+        path = Path(scratch) / f"duckdb-{identity}"
+    connection.execute(f"SET temp_directory={sql_string(path)}")
 
 
 def configure_duckdb_memory(connection, thread_count: int) -> dict[str, object]:

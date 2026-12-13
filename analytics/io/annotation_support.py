@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
@@ -30,6 +31,7 @@ from analytics.derivations.taxonomy import (
     load_taxonomy_profiles,
 )
 from analytics.io.artifacts import content_identity, file_identity, write_json_atomic
+from analytics.io.duckdb import LOCAL_SCRATCH_ENV
 from analytics.io.variant_source import (
     VariantTableSource,
     resolve_variant_table_source,
@@ -286,12 +288,12 @@ def build_or_load_annotation_support(
     )
     checkpoint_root.mkdir(parents=True, exist_ok=True)
     partition_results: list[PartitionSupportResult] = []
-    with tempfile.TemporaryDirectory(
-        prefix=".annotation_support_",
-        dir=cache_dir,
-    ) as temporary_name:
-        temporary_dir = Path(temporary_name)
+    with ExitStack() as stack:
+        temporary_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".annotation_support_", dir=cache_dir)))
         temporary_support = temporary_dir / VARIANT_SUPPORT_FILENAME
+        worker_scratch = temporary_dir
+        if scratch := os.environ.get(LOCAL_SCRATCH_ENV):
+            worker_scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="support-", dir=scratch)))
         pending: list[PendingPartition] = []
         for partition_dir in partition_dirs:
             partition_inputs = _partition_checkpoint_inputs(
@@ -319,7 +321,7 @@ def build_or_load_annotation_support(
                         ),
                         taxonomy=taxonomy,
                         variant_source=variant_sources[partition_dir.name],
-                        work_dir=temporary_dir / partition_dir.name,
+                        work_dir=worker_scratch / partition_dir.name,
                     ),
                     checkpoint_dir=checkpoint_dir,
                     inputs=partition_inputs,
@@ -484,12 +486,14 @@ def _checkpoint_partition_result(
             "Annotation support worker returned the wrong partition: "
             f"expected={pending.spec.partition_dir.name}, observed={result.partition_id}"
         )
-    return _write_partition_checkpoint(
+    checkpoint = _write_partition_checkpoint(
         checkpoint_dir=pending.checkpoint_dir,
         partition_inputs=pending.inputs,
         partition_fingerprint=pending.fingerprint,
         result=result,
     )
+    _remove_tree(result.directory)
+    return checkpoint
 
 
 def _run_partition_build(spec: PartitionBuildSpec) -> PartitionSupportResult:
@@ -619,7 +623,7 @@ def _write_partition_checkpoint(
     )
     try:
         support_path = staging_dir / VARIANT_SUPPORT_FILENAME
-        (result.directory / VARIANT_SUPPORT_FILENAME).replace(support_path)
+        shutil.move(result.directory / VARIANT_SUPPORT_FILENAME, support_path)
         write_json_atomic(
             staging_dir / "manifest.json",
             {

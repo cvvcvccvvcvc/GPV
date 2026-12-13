@@ -8,8 +8,8 @@ import pandas as pd
 
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.io.artifacts import write_text_atomic
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
-from analytics.io.variant_source import sql_string, variant_source_sql
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
+from analytics.io.variant_source import variant_source_sql
 from genomics.variants import parse_variant_key
 from .basic_filtering import _resolve_filter_sources, candidate_position_sql
 from .variant_summary_aggregation import _register_reference_tables
@@ -22,7 +22,7 @@ def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
         threads = available_cpu_count()
         db.execute(f"SET threads={threads}")
         configure_duckdb_memory(db, threads)
-        db.execute(f"SET temp_directory={sql_string(temporary)}")
+        set_duckdb_temp_directory(db, Path(temporary))
         db.register("clinical_keys", keys)
         _register_reference_tables(db, genes_path=inputs.genes_tsvs, target_features_path=inputs.target_features_tsvs,
                                    annotation_failures_path=inputs.annotation_failure_tsvs)

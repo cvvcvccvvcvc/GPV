@@ -14,7 +14,7 @@ import duckdb
 import pandas as pd
 
 from analytics.io.artifacts import path_metadata, write_json_atomic
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.variant_source import (
     VariantTableSource,
     resolve_variant_table_source,
@@ -88,7 +88,7 @@ class ObservedVariantStore:
                 configure_duckdb_memory(connection, thread_count)
                 connection.execute("SET preserve_insertion_order=false")
                 connection.execute("SET enable_progress_bar=false")
-                connection.execute(f"SET temp_directory={sql_string(Path(temporary))}")
+                set_duckdb_temp_directory(connection, Path(temporary))
                 connection.register("eligible_focal_genes", genes)
                 connection.execute(
                     "CREATE TEMP TABLE eligible_focal_rows AS WITH parsed AS ("
@@ -259,7 +259,7 @@ def _build_store(
         configure_duckdb_memory(connection, thread_count)
         connection.execute("SET preserve_insertion_order=false")
         connection.execute("SET enable_progress_bar=false")
-        connection.execute(f"SET temp_directory={sql_string(temp_dir)}")
+        set_duckdb_temp_directory(connection, temp_dir)
         scope_sql = ""
         if requested_keys is not None:
             connection.register("requested_keys", pd.DataFrame({

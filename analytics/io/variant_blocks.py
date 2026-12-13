@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 
 from analytics.io.artifacts import write_json_atomic
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.variant_source import (
     PREPARED_VARIANT_SCHEMA,
     VariantTableSource,
@@ -38,7 +38,7 @@ def prepare_parquet_dataset(variants: VariantTableSource, destination: Path, sou
         connection.execute(f"SET threads={cpus}")
         configure_duckdb_memory(connection, cpus)
         connection.execute("SET preserve_insertion_order=false")
-        connection.execute(f"SET temp_directory={sql_string(destination / '.tmp')}")
+        set_duckdb_temp_directory(connection, destination / '.tmp')
         connection.execute(
             f"COPY (SELECT *, CASE WHEN regexp_full_match(split_part(variant_key, ':', 1), '[A-Za-z0-9]+') "
             "AND try_cast(split_part(variant_key, ':', 2) AS BIGINT)>0 THEN "

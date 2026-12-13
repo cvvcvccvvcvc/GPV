@@ -16,7 +16,7 @@ import pandas as pd
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.derivations.support import INDEL_CLEARANCE_MAX_BP
 from analytics.io.artifacts import path_metadata, write_json_atomic
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.variant_blocks import prepare_parquet_dataset
 from analytics.io.variant_source import (
     resolve_variant_table_source,
@@ -278,7 +278,7 @@ def _filter_score_connection(*, source, support, annotation_failures_tsv,
     with duckdb.connect() as connection:
         connection.execute(f"SET threads={thread_count}")
         connection.execute("SET preserve_insertion_order=false")
-        connection.execute(f"SET temp_directory={sql_string(temp_dir)}")
+        set_duckdb_temp_directory(connection, temp_dir)
         configure_duckdb_memory(connection, thread_count)
         _register_reference_tables(
             connection, genes_path=genes_tsv, target_features_path=target_features_tsv,

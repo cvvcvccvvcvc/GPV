@@ -18,7 +18,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
+from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
 from analytics.io.performance import PerformanceProfile
 from analytics.io.variant_source import resolve_variant_table_source, sql_string, variant_source_sql
 from .variant_summary_aggregation import (
@@ -391,7 +391,7 @@ def _add_pathogenic_strategy_support(
         threads = available_cpu_count()
         connection.execute(f"SET threads={threads}")
         configure_duckdb_memory(connection, threads)
-        connection.execute(f"SET temp_directory={sql_string(temp_dir)}")
+        set_duckdb_temp_directory(connection, temp_dir)
         connection.register("pathogenic_keys", keys)
         matched = connection.execute(f"""
             SELECT {', '.join(fields)} FROM {variant_source_sql(source)}

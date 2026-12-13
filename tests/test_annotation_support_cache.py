@@ -662,10 +662,14 @@ def test_annotation_support_resumes_completed_partitions(
         "analytics_dir": tmp_path / "parallel-analytics",
         "workers": 2,
     }
+    scratch = tmp_path / "node-scratch"
+    scratch.mkdir()
+    monkeypatch.setenv(annotation_support_module.LOCAL_SCRATCH_ENV, str(scratch))
     parallel_outputs = build_or_load_annotation_support(**parallel_kwargs)
     assert _read_text(parallel_outputs.variant_strategy_support_tsv) == _read_text(
         outputs.variant_strategy_support_tsv
     )
+    assert not list(scratch.iterdir())
 
 
 def test_annotation_support_resolution_rejects_missing_or_incomplete_contract(
