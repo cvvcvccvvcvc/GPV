@@ -11,13 +11,13 @@ import pandas as pd
 
 from analytics.io.allele_evidence import materialize_allele_evidence
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
+from analytics.io.gnomad_status import bind_gnomad_status
 from analytics.io.variant_source import (
     VariantTableSource,
     resolve_variant_table_source,
     sql_string,
     variant_source_sql,
 )
-from genomics.variants import read_failed_regions
 
 
 REQUIRED_COLUMNS = {"variant_key", "lookup_status", "strategies", "gnomad_af"}
@@ -38,7 +38,7 @@ class CandidateAlleleStore:
         annotation_failures_path: Path | Sequence[Path] | None,
         temp_dir: Path,
     ) -> None:
-        self.source = source
+        self.source = bind_gnomad_status(source, annotation_failures_path)
         self.strategies = strategies
         self.connection = duckdb.connect()
         try:
@@ -49,7 +49,6 @@ class CandidateAlleleStore:
             self.connection.execute("SET enable_progress_bar=false")
             temp_dir.mkdir(parents=True, exist_ok=True)
             set_duckdb_temp_directory(self.connection, temp_dir)
-            self._register_failed_regions(annotation_failures_path)
             self._build_alleles()
             observed_rows = int(
                 self.connection.execute(
@@ -173,7 +172,7 @@ class CandidateAlleleStore:
             "sum(context_count), "
             "sum(position_failed_context_count), "
             "sum(lookup_failed_context_count), "
-            "sum(bit_count(found_strategy_mask & raw_not_found_strategy_mask)), "
+            "sum(bit_count(raw_found_strategy_mask & raw_not_found_strategy_mask)), "
             "count(*) FILTER (WHERE found_strategy_mask | not_found_strategy_mask != 0 "
             "  AND NOT EXISTS (SELECT 1 FROM unsupported_alleles u "
             "                  WHERE u.allele_id = candidate_alleles.allele_id)), "
@@ -203,24 +202,6 @@ class CandidateAlleleStore:
             "lookup_failed_allele_context_count": int(row[2] or 0),
         }
 
-    def _register_failed_regions(
-        self,
-        path: Path | Sequence[Path] | None,
-    ) -> None:
-        rows = []
-        for chrom, (_starts, intervals) in read_failed_regions(path, "gnomad").items():
-            rows.extend(
-                {"chrom": chrom, "start1": start, "end1": end}
-                for start, end in intervals
-            )
-        failures = pd.DataFrame(rows, columns=["chrom", "start1", "end1"])
-        self.connection.register("gnomad_failures_input", failures)
-        self.connection.execute(
-            "CREATE TEMP VIEW gnomad_failures AS "
-            "SELECT cast(chrom AS VARCHAR) AS chrom, cast(start1 AS BIGINT) AS start1, "
-            "cast(end1 AS BIGINT) AS end1 FROM gnomad_failures_input"
-        )
-
     def _build_alleles(self) -> None:
         mask_sql = " + ".join(
             "CASE WHEN list_contains(list_transform(string_split(strategies, ','), "
@@ -244,7 +225,7 @@ class CandidateAlleleStore:
         source_sql = variant_source_sql(self.source)
         self.connection.execute(
             "CREATE TEMP TABLE candidate_source AS SELECT "
-            "variant_key, lookup_status, strategies, gnomad_af, "
+            "variant_key, lookup_status, strategies, gnomad_af, row_gnomad_status, "
             f"{normalized_chrom} AS key_chrom, "
             "split_part(variant_key, ':', 2) AS key_pos_text, "
             "try_cast(split_part(variant_key, ':', 2) AS BIGINT) AS key_pos, "
@@ -259,31 +240,18 @@ class CandidateAlleleStore:
             fields=("gnomad_af",),
         )
         self.connection.execute(
-            "CREATE TABLE candidate_alleles AS WITH parsed AS ("
-            "SELECT p.* EXCLUDE (gnomad_af), e.gnomad_af_value FROM candidate_source p "
-            "JOIN allele_evidence e USING (variant_key)"
-            "), normalized AS ("
+            "CREATE TABLE candidate_alleles AS WITH normalized AS ("
             "SELECT *, "
             f"({key_valid}) AS key_valid, "
-            f"({mask_sql})::UBIGINT AS strategy_mask, "
-            "CASE WHEN gnomad_af_value IS NOT NULL AND NOT isnan(gnomad_af_value) "
-            "THEN 'found' "
-            "WHEN coalesce(lookup_status, '') NOT IN ('', 'ok') "
-            "  OR key_pos IS NULL OR key_pos <= 0 OR key_chrom = '' "
-            "  OR NOT regexp_full_match(key_pos_text, '[0-9]+') "
-            "  OR NOT regexp_full_match(key_ref, '[ACGT]+') "
-            "  OR NOT regexp_full_match(key_alt, '[ACGT]+') "
-            "THEN 'lookup_failed' "
-            "WHEN EXISTS (SELECT 1 FROM gnomad_failures f "
-            "             WHERE f.chrom = key_chrom AND key_pos BETWEEN f.start1 AND f.end1) "
-            "THEN 'lookup_failed' ELSE 'not_found' END AS row_gnomad_status "
-            "FROM parsed"
+            f"({mask_sql})::UBIGINT AS strategy_mask "
+            "FROM candidate_source"
             "), collapsed AS (SELECT variant_key, "
             "first(key_valid) AS key_valid, "
             "first(key_chrom) AS key_chrom, first(key_pos) AS key_pos, "
             "first(key_ref) AS key_ref, first(key_alt) AS key_alt, "
+            "bit_or(strategy_mask) AS strategy_mask, "
             "bit_or(CASE WHEN row_gnomad_status = 'found' THEN strategy_mask ELSE 0 END) "
-            "  AS found_strategy_mask, "
+            "  AS raw_found_strategy_mask, "
             "bit_or(CASE WHEN row_gnomad_status = 'not_found' THEN strategy_mask ELSE 0 END) "
             "  AS raw_not_found_strategy_mask, "
             "count(*) AS context_count, "
@@ -295,8 +263,9 @@ class CandidateAlleleStore:
             "count_if(row_gnomad_status = 'lookup_failed') AS lookup_failed_context_count "
             "FROM normalized GROUP BY variant_key"
             ") SELECT (row_number() OVER ())::BIGINT AS allele_id, *, "
-            "raw_not_found_strategy_mask & ~found_strategy_mask "
-            "  AS not_found_strategy_mask FROM collapsed"
+            "CASE WHEN raw_found_strategy_mask != 0 THEN strategy_mask ELSE 0 END AS found_strategy_mask, "
+            "CASE WHEN raw_found_strategy_mask = 0 AND raw_not_found_strategy_mask != 0 "
+            "THEN strategy_mask ELSE 0 END AS not_found_strategy_mask FROM collapsed"
         )
         self.connection.execute("DROP TABLE candidate_source")
         self.connection.execute("DROP TABLE allele_evidence")

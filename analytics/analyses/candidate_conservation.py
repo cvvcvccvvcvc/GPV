@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from analytics.io.artifacts import path_metadata, write_json_atomic, write_tsv_atomic
+from analytics.io.gnomad_status import bind_gnomad_status
 from analytics.io.performance import PerformanceProfile, profile_stage
 from analytics.io.variant_source import variant_source_blocks
 from .statistics import weighted_quantiles as _weighted_quantiles
@@ -32,7 +33,7 @@ from .conservation import (
 )
 
 
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 QUANTILES = np.linspace(0.0, 1.0, 101)
 MAX_HISTOGRAM_BINS = 80
 REQUIRED_COLUMNS = {
@@ -80,7 +81,7 @@ def build_candidate_conservation(
     if len(tracks) != 1:
         raise ValueError("Candidate-wide conservation currently requires exactly one track.")
     track = tracks[0]
-    variant_source = resolve_candidate_aggregation_source(variant_annotations_source)
+    variant_source = bind_gnomad_status(resolve_candidate_aggregation_source(variant_annotations_source), annotation_failures_tsv)
     analytics_dir.mkdir(parents=True, exist_ok=True)
     distributions_path = (
         analytics_dir / "candidate_variants.phyloP100way.distributions.tsv.gz"

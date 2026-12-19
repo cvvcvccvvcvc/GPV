@@ -170,6 +170,15 @@ prepared packs unchanged. Previously successful reconciliations are unchanged,
 so their cache identities remain valid. VEP consequences, target context, and
 lookup outcome remain gene-context evidence.
 
+Every annotation source resolves its own historical gnomAD failure intervals
+before it is combined with other sources. All consumers use the same outcome,
+including explicit found or absent observations from a supplement. A recorded
+gnomAD consequence establishes presence even when numeric AF is missing. At allele
+level a positive observation takes precedence, then a successful absence, then
+an unresolved lookup. Invalid normalized keys and genuine unresolved outcomes
+remain unavailable for the gnomAD denominator. QC counts these as unique
+candidate alleles, while source and conservation diagnostics may count contexts.
+
 The indexed ClinVar VCF used for validation must match the portable content
 identity recorded by every source run. It may be located at a different path
 from the pipeline launch.

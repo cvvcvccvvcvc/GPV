@@ -28,6 +28,7 @@ class VariantTableSource:
     format: str = "tsv_gzip_v1"
     repair: dict | None = None
     members: tuple["VariantTableSource", ...] = ()
+    gnomad_failures: tuple[tuple[str, int, int], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ def resolve_variant_table_source(
             identity={"members": [source.identity for source in sources]},
             format=sources[0].format,
             partitions=tuple(partition for source in sources for partition in source.partitions),
-            members=sources if any(source.repair or source.members for source in sources) else (),
+            members=sources,
         )
     return _resolve_one_variant_source(
         source_paths,
@@ -288,8 +289,13 @@ def variant_sources_by_partition(
 
 
 def variant_source_sql(source: VariantTableSource) -> str:
-    if source.members:
+    if source.members and (source.gnomad_failures is not None or any(member.repair for member in source.members)):
         return "(" + " UNION ALL ".join(f"SELECT * FROM {variant_source_sql(member)}" for member in source.members) + ")"
+    if source.gnomad_failures is not None:
+        from analytics.io.gnomad_status import annotated_status_sql
+
+        base = replace(source, gnomad_failures=None, columns=tuple(c for c in source.columns if c != "row_gnomad_status"))
+        return annotated_status_sql(variant_source_sql(base), base.columns, source.gnomad_failures)
     if source.repair:
         from analytics.io.reannotation import repaired_sql
 
@@ -334,6 +340,7 @@ def variant_source_blocks(source: VariantTableSource) -> tuple[VariantTableSourc
             header=True, mode="prepared_block", format="parquet",
             identity={"parent": source.identity, "block": block},
             repair=source.repair,
+            gnomad_failures=source.gnomad_failures,
         )
         for block, parts in sorted(groups.items())
     )

@@ -24,8 +24,7 @@ def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
         configure_duckdb_memory(db, threads)
         set_duckdb_temp_directory(db, Path(temporary))
         db.register("clinical_keys", keys)
-        _register_reference_tables(db, genes_path=inputs.genes_tsvs, target_features_path=inputs.target_features_tsvs,
-                                   annotation_failures_path=inputs.annotation_failure_tsvs)
+        _register_reference_tables(db, genes_path=inputs.genes_tsvs, target_features_path=inputs.target_features_tsvs)
         pos = candidate_position_sql()
         rows = db.execute(f"""
             WITH called AS (SELECT s.* FROM {variant_source_sql(support)} s SEMI JOIN clinical_keys USING (variant_key)),

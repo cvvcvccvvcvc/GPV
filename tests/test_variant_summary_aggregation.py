@@ -334,6 +334,39 @@ def test_variant_groups_keep_gene_specific_context_and_consequence(tmp_path: Pat
         pd.testing.assert_frame_equal(left, right, check_dtype=False)
 
 
+def test_gnomad_failures_are_source_scoped_in_raw_and_prepared_cohorts(tmp_path):
+    from analytics.io.variant_blocks import prepare_parquet_dataset
+    from analytics.io.variant_source import resolve_variant_table_source
+    from analytics.analyses.candidate_conservation_aggregation import build_candidate_allele_store
+
+    annotations, failures, prepared = [], [], []
+    for index, (keys, statuses) in enumerate((([100, 101, 103], ['not_found', '', '']), ([102, 103], ['', '']))):
+        path = tmp_path / f'batch{index}.tsv'
+        pd.DataFrame([{'variant_key': f'1:{pos}:A>G', 'gene_id': str(index), 'event_type': 'snv',
+                       'ref': 'A', 'alt': 'G', 'strategies': 's1', 'vep_status': 'ok',
+                       'vep_primary_consequence': 'missense_variant', 'lookup_status': 'ok',
+                       'gnomad_af': '', 'gnomad_lookup_status': status}
+                      for pos, status in zip(keys, statuses)]).to_csv(path, sep='\t', index=False)
+        failure_path = tmp_path / f'failures{index}.tsv'
+        pd.DataFrame([['gnomad','region','1',100,103]] if index == 0 else [],
+                     columns=['source','scope','chrom','start','end']).to_csv(failure_path, sep='\t', index=False)
+        annotations.append(path)
+        failures.append(failure_path)
+        destination = tmp_path / f'prepared{index}'
+        prepare_parquet_dataset(resolve_variant_table_source(path, required_columns={'variant_key'}), destination, str(index))
+        prepared.append(destination / 'manifest.json')
+    for sources in (annotations, prepared):
+        result = aggregate_variant_groups(resolve_variant_aggregation_source(sources),
+                                          annotation_failures_path=failures, threads=1)
+        assert result.global_groups.groupby('gnomad_status').variant_count.sum().to_dict() == {'lookup_failed': 1, 'not_found': 3}
+        store = build_candidate_allele_store(variant_annotations_source=sources, strategies=['s1'],
+                                             annotation_failures_path=failures, temp_dir=tmp_path / 'scores')
+        try:
+            assert store.group_counts().set_index('gnomad_status').variant_count.to_dict() == {'not_found': 3}
+        finally:
+            store.close()
+
+
 def test_allele_evidence_is_reconciled_independently_of_row_order(
     tmp_path: Path,
 ) -> None:

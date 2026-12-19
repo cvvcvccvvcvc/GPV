@@ -17,6 +17,7 @@ from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.derivations.support import INDEL_CLEARANCE_MAX_BP
 from analytics.io.artifacts import path_metadata, write_json_atomic
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
+from analytics.io.gnomad_status import bind_gnomad_status, collapsed_status_sql
 from analytics.io.variant_blocks import prepare_parquet_dataset
 from analytics.io.variant_source import (
     resolve_variant_table_source,
@@ -34,7 +35,7 @@ from .variant_summary_aggregation import _common_prefix_sql, _register_reference
 CANDIDATE_CONSEQUENCE_OPTIONS = (*CONSEQUENCE_OPTIONS, ("not_annotated", "Not annotated"))
 
 
-FILTER_SCORE_SCHEMA_VERSION = 6
+FILTER_SCORE_SCHEMA_VERSION = 7
 UNION_STRATEGY = "union"
 LONG_READ_STRATEGY = "minimap2_map_ont_pseudoreads_30000_15000"
 UNION_LABEL = "Union (excluding minimap2 map-ont)"
@@ -120,6 +121,7 @@ def _stream_filter_data(*, variant_annotations_source, variant_strategy_support_
     source, support = _resolve_filter_sources(
         variant_annotations_source, variant_strategy_support_source,
     )
+    source = bind_gnomad_status(source, annotation_failures_tsv)
     analytics_dir.mkdir(parents=True, exist_ok=True)
     histograms = []
     with tempfile.TemporaryDirectory(prefix=".filter_scores.", dir=analytics_dir) as temporary:
@@ -273,7 +275,7 @@ def candidate_position_sql() -> str:
 @contextmanager
 def _filter_score_connection(*, source, support, annotation_failures_tsv,
                              temp_dir, genes_tsv, target_features_tsv):
-    repaired_status = "gnomad_lookup_status" if "gnomad_lookup_status" in source.columns else "''"
+    source = bind_gnomad_status(source, annotation_failures_tsv)
     thread_count = available_cpu_count()
     with duckdb.connect() as connection:
         connection.execute(f"SET threads={thread_count}")
@@ -282,36 +284,17 @@ def _filter_score_connection(*, source, support, annotation_failures_tsv,
         configure_duckdb_memory(connection, thread_count)
         _register_reference_tables(
             connection, genes_path=genes_tsv, target_features_path=target_features_tsv,
-            annotation_failures_path=annotation_failures_tsv,
         )
         connection.execute(
             f"CREATE VIEW variant_source_rows AS SELECT * FROM {variant_source_sql(source)}"
         )
         connection.execute(f"CREATE VIEW strategy_support_rows AS SELECT * FROM {variant_source_sql(support)}")
 
-        failed = (
-            "EXISTS (SELECT 1 FROM gnomad_failures f WHERE f.chrom = key_chrom "
-            "AND key_pos BETWEEN f.start1 AND f.end1)"
-        )
         connection.execute(
-            "CREATE TEMP TABLE global_annotations AS WITH parsed AS ("
-            "SELECT variant_key, lower(event_type) AS event_type, lookup_status, gnomad_af, "
-            f"{repaired_status} AS gnomad_lookup_status, "
-            "regexp_replace(split_part(variant_key, ':', 1), '^chr', '') AS key_chrom, "
-            "try_cast(split_part(variant_key, ':', 2) AS BIGINT) AS key_pos "
-            "FROM variant_source_rows WHERE variant_key <> ''"
-            "), classified AS (SELECT *, "
-            "CASE WHEN gnomad_lookup_status IN ('found','not_found') THEN gnomad_lookup_status "
-            "WHEN try_cast(nullif(gnomad_af, '') AS DOUBLE) IS NOT NULL THEN 'found' "
-            "WHEN coalesce(lookup_status, '') NOT IN ('', 'ok') OR key_pos IS NULL "
-            "THEN 'lookup_failed' "
-            f"WHEN {failed} THEN 'lookup_failed' ELSE 'not_found' END AS row_gnomad_status "
-            "FROM parsed) SELECT variant_key, "
-            "CASE WHEN bool_or(event_type = 'snv') THEN 'snv' ELSE 'indel' END AS variant_type, "
-            "CASE WHEN bool_or(row_gnomad_status = 'found') THEN 'found' "
-            "WHEN bool_or(row_gnomad_status = 'lookup_failed') THEN 'lookup_failed' "
-            "ELSE 'not_found' END AS gnomad_status "
-            "FROM classified GROUP BY variant_key"
+            "CREATE TEMP TABLE global_annotations AS SELECT variant_key, "
+            "CASE WHEN bool_or(lower(event_type) = 'snv') THEN 'snv' ELSE 'indel' END AS variant_type, "
+            f"{collapsed_status_sql('row_gnomad_status')} AS gnomad_status "
+            "FROM variant_source_rows WHERE variant_key <> '' GROUP BY variant_key"
         )
         connection.execute(
             "CREATE TEMP VIEW typed_support AS SELECT variant_key, gene_id, trim(strategy) AS strategy, "

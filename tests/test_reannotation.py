@@ -238,6 +238,14 @@ def test_summary_and_filtering_match_raw_and_materialized_supplements(tmp_path, 
             genes_tsv=source.genes_tsv, target_features_tsv=source.target_features_tsv)
         with duckdb.connect() as con:
             assert set(con.read_parquet(str(scores)).df()['gnomad_status']) == {status}
+        from analytics.analyses.candidate_conservation_aggregation import build_candidate_allele_store
+        store = build_candidate_allele_store(variant_annotations_source=path, strategies=['s1'],
+                    annotation_failures_path=source.annotation_failures_tsv, temp_dir=tmp_path / 'candidate')
+        try:
+            groups = store.group_counts()
+            assert groups['gnomad_status'].tolist() == ([] if status == 'lookup_failed' else [status])
+        finally:
+            store.close()
 
 
 def test_failed_upload_does_not_publish_snapshot_and_resume_reuses_objects(tmp_path, archived, monkeypatch):

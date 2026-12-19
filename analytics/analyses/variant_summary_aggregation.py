@@ -16,12 +16,10 @@ from analytics.analyses.target_context import read_disjoint_contexts
 from analytics.vep.consequences import UNANNOTATED_CONSEQUENCE
 from analytics.io.allele_evidence import materialize_allele_evidence
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
+from analytics.io.gnomad_status import bind_gnomad_status, collapsed_status_sql
 from analytics.io.variant_source import resolve_variant_table_source, variant_source_sql, variant_source_blocks
 from .statistics import weighted_quantiles
-from genomics.variants import (
-    ALLELE_ANNOTATION_FIELDS,
-    read_failed_regions,
-)
+from genomics.variants import ALLELE_ANNOTATION_FIELDS
 
 
 REQUIRED_COLUMNS = {
@@ -56,6 +54,7 @@ class VariantAggregationSource:
     partitions: tuple = ()
     repair: dict | None = None
     members: tuple = ()
+    gnomad_failures: tuple[tuple[str, int, int], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +140,7 @@ def resolve_variant_aggregation_source(
         partitions=source.partitions,
         repair=source.repair,
         members=source.members,
+        gnomad_failures=source.gnomad_failures,
     )
 
 
@@ -246,6 +246,7 @@ def aggregate_variant_groups(
 ) -> VariantGroupedAggregation:
     """Build compact global-allele and allele-gene grouped relations."""
 
+    source = bind_gnomad_status(source, annotation_failures_path)
     thread_count = available_cpu_count() if threads is None else threads
     if thread_count < 1:
         raise ValueError("DuckDB thread count must be >= 1")
@@ -292,7 +293,6 @@ def aggregate_variant_groups(
             connection,
             genes_path=genes_path,
             target_features_path=target_features_path,
-            annotation_failures_path=annotation_failures_path,
         )
         started = time.perf_counter()
         _create_normalized_views(connection, source, strategies, genes_path is not None)
@@ -411,7 +411,8 @@ def _aggregate_prepared_groups(source: VariantAggregationSource, **kwargs) -> Va
     for index, block in enumerate(variant_source_blocks(source), 1):
         print(f"Variant summary block {index}", flush=True)
         results.append(aggregate_variant_groups(
-            replace(source, paths=block.paths, row_count=block.row_count, partitions=(), repair=block.repair, members=block.members),
+            replace(source, paths=block.paths, row_count=block.row_count, partitions=(), repair=block.repair,
+                    members=block.members, gnomad_failures=block.gnomad_failures),
             **kwargs, _strategies=strategies, _af_frequencies=frequencies,
         ))
     def merged_counts(name):
@@ -495,7 +496,6 @@ def _register_reference_tables(
     *,
     genes_path: Path | Sequence[Path] | None,
     target_features_path: Path | Sequence[Path] | None,
-    annotation_failures_path: Path | Sequence[Path] | None,
 ) -> None:
     if genes_path is not None:
         genes = pd.concat(
@@ -553,21 +553,6 @@ def _register_reference_tables(
         "cast(start0 AS BIGINT) AS start0, cast(end0 AS BIGINT) AS end0, "
         "cast(target_context AS VARCHAR) AS target_context FROM target_contexts_input"
     )
-    failure_rows = []
-    for chrom, (_starts, intervals) in read_failed_regions(
-        annotation_failures_path, "gnomad"
-    ).items():
-        failure_rows.extend(
-            {"chrom": chrom, "start1": start, "end1": end}
-            for start, end in intervals
-        )
-    failures = pd.DataFrame(failure_rows, columns=["chrom", "start1", "end1"])
-    connection.register("gnomad_failures_input", failures)
-    connection.execute(
-        "CREATE VIEW gnomad_failures AS SELECT cast(chrom AS VARCHAR) AS chrom, "
-        "cast(start1 AS BIGINT) AS start1, cast(end1 AS BIGINT) AS end1 "
-        "FROM gnomad_failures_input"
-    )
 
 
 def _paths(value: Path | Sequence[Path]) -> tuple[Path, ...]:
@@ -593,7 +578,7 @@ def _create_normalized_views(
         f"s.gene_id || ':' || s.event_type || ':' || {ref} || '>' || {alt} END"
     )
     selected_fields = dict.fromkeys(
-        [*_pathogenic_source_columns(), *ALLELE_ANNOTATION_FIELDS, "gnomad_lookup_status"]
+        [*_pathogenic_source_columns(), *ALLELE_ANNOTATION_FIELDS, "row_gnomad_status"]
     )
     selected = ", ".join(
         f"{column(name)} AS {name}" for name in selected_fields
@@ -630,7 +615,6 @@ def _create_normalized_views(
     )
     connection.execute(
         f"CREATE VIEW reconciled_rows AS SELECT p.* EXCLUDE ({excluded_evidence}), "
-        "p.gnomad_af AS context_gnomad_af, "
         f"{resolved_evidence}, e.gnomad_af_value FROM positioned_rows p "
         "JOIN allele_evidence e USING (variant_id)"
     )
@@ -644,10 +628,6 @@ def _create_normalized_views(
         "AND coalesce(r.vep_primary_consequence, '') <> '' "
         "THEN r.vep_primary_consequence ELSE "
         f"{_sql_string(UNANNOTATED_CONSEQUENCE)} END"
-    )
-    failed = (
-        "EXISTS (SELECT 1 FROM gnomad_failures f WHERE f.chrom = r.key_chrom "
-        "AND r.key_pos BETWEEN f.start1 AND f.end1)"
     )
     context_join = (
         "LEFT JOIN target_contexts c ON c.gene_id = r.gene_id "
@@ -665,10 +645,7 @@ def _create_normalized_views(
         f"WHEN contains({sig}, 'pathogenic') AND NOT contains({sig}, 'benign') THEN 'P/LP' "
         f"WHEN contains({sig}, 'benign') AND NOT contains({sig}, 'pathogenic') THEN 'B/LB' "
         "ELSE 'Other' END AS clinvar_category, "
-        "CASE WHEN r.gnomad_lookup_status IN ('found','not_found') THEN r.gnomad_lookup_status "
-        "WHEN try_cast(nullif(r.context_gnomad_af, '') AS DOUBLE) IS NOT NULL THEN 'found' "
-        "WHEN coalesce(r.lookup_status, '') NOT IN ('', 'ok') OR r.key_pos IS NULL THEN 'lookup_failed' "
-        f"WHEN {failed} THEN 'lookup_failed' ELSE 'not_found' END AS gnomad_status, "
+        "r.row_gnomad_status AS gnomad_status, "
         "CASE WHEN r.event_type = 'snv' AND length(r.ref) = 1 AND length(r.alt) = 1 "
         "THEN CASE WHEN r.ref || '>' || r.alt IN ('A>G','G>A','C>T','T>C') "
         "THEN 'ti' ELSE 'tv' END ELSE '' END AS titv_kind, "
@@ -685,15 +662,11 @@ def _materialize_compacted_relations(connection) -> tuple[int, int]:
         "CREATE TEMP TABLE allele_gene_rows AS SELECT variant_id, gene_id, "
         "bit_or(strategy_mask) AS strategy_mask, first(event_type) AS event_type, "
         "first(target_context) AS target_context, "
-        "CASE WHEN bool_or(gnomad_status = 'found') THEN 'found' "
-        "WHEN bool_or(gnomad_status = 'lookup_failed') THEN 'lookup_failed' "
-        "ELSE 'not_found' END AS gnomad_status, "
+        f"{collapsed_status_sql('gnomad_status')} AS gnomad_status, "
         "first(consequence) AS consequence, first(clinvar_category) AS clinvar_category, "
         "bool_or(clinvar_found) AS global_clinvar_found, "
         "bool_or(clinvar_classified) AS global_clinvar_classified, "
         "max(gnomad_af_value) AS global_gnomad_af, "
-        "bool_or(gnomad_status = 'found') AS global_gnomad_found, "
-        "bool_or(gnomad_status = 'lookup_failed') AS global_gnomad_failed, "
         "first(titv_kind) AS global_titv_kind, "
         "first(review_stars) AS global_review_stars "
         "FROM normalized_rows GROUP BY variant_id, gene_id"
@@ -705,9 +678,7 @@ def _materialize_compacted_relations(connection) -> tuple[int, int]:
         "bool_or(global_clinvar_classified) AS clinvar_classified, "
         "first(clinvar_category) AS clinvar_category, "
         "max(global_gnomad_af) AS gnomad_af, "
-        "CASE WHEN bool_or(global_gnomad_found) THEN 'found' "
-        "WHEN bool_or(global_gnomad_failed) THEN 'lookup_failed' ELSE 'not_found' END "
-        "AS gnomad_status, first(global_titv_kind) AS titv_kind, "
+        f"{collapsed_status_sql('gnomad_status')} AS gnomad_status, first(global_titv_kind) AS titv_kind, "
         "first(global_review_stars) AS review_stars "
         "FROM allele_gene_rows GROUP BY variant_id"
     )

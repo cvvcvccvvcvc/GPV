@@ -52,7 +52,7 @@ VARIANT_USECOLS = [
     "vep_transcript_id",
     "vep_mane_select",
 ]
-SUMMARY_CACHE_VERSION = 21
+SUMMARY_CACHE_VERSION = 22
 SUMMARY_CACHE_NAME = "variant_summary.json.gz"
 SPECIAL_FLOAT_KEY = "__gaph_float__"
 PATHOGENIC_SUPPORT_COLUMNS = [

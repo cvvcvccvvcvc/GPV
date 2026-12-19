@@ -493,7 +493,7 @@ def build_methods_sections(
                 ("Event keys normalized", format_int(ok_events)),
                 ("Missing left anchor", format_int(missing_left_anchor)),
                 ("Original gnomAD regions failed", format_int(annotation_manifest.get("gnomad_region_failure_count", 0))),
-                ("Candidate contexts excluded from gnomAD", format_int(variant_summary.gnomad_lookup_failed)),
+                ("Unique candidate alleles with unresolved gnomAD status", format_int(variant_summary.gnomad_lookup_failed)),
                 (
                     "ClinVar cached variants",
                     format_int(
