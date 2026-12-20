@@ -68,6 +68,15 @@ compressed Parquet blocks. The report reads the same support fields for Basic
 Filtering, the pathogenic summary, and clinical QC. Local runs provide support
 through the same table interface using the annotation-support TSV.
 
+A permanent prepared dataset publishes those existing packs with a cohort
+manifest that binds archive tree hashes, prepared receipts, producer revision,
+and the materialized gnomAD snapshot. Loading it uses the same prepared-source
+validation and `SourceRun` interface as cache hits from archived inputs. It
+does not require the archive transport or reapply the supplement. Its lifetime
+is independent of the report's calculation identity and cache policy. See
+[Permanent prepared datasets](report_generation.md#permanent-prepared-datasets)
+for the publication and report commands.
+
 Only the archive provider's own restored directories can be removed during
 preparation. Local `--run-dir` trees remain read-only. `keep` retains reusable
 prepared data and calculations. `discard` places new reusable data in a

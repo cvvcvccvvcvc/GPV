@@ -18,6 +18,7 @@ Arguments after -- are passed unchanged to analytics.strategy_report.
 The analytics root, source runs, and report name are managed by this launcher.
 Replace all --run-dir arguments with repeated --gdrive-run-id RUN_ID to read
 completed Google Drive archives. --gdrive-root and --cache-policy go after --.
+Use --prepared-dataset /absolute/path/to/dataset to read a permanent prepared cohort.
 EOF
 }
 
@@ -41,6 +42,7 @@ canonical_destination() {
 analytics_root=""
 run_dirs=()
 gdrive_run_ids=()
+prepared_dataset=""
 report_name=""
 expected_commit=""
 slurm_cpus=8
@@ -66,6 +68,12 @@ while (( $# > 0 )); do
       (( $# >= 2 )) || fail "--gdrive-run-id requires a value"
       [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "invalid GDrive run ID: $2"
       gdrive_run_ids+=("$2")
+      shift 2
+      ;;
+    --prepared-dataset)
+      (( $# >= 2 )) || fail "--prepared-dataset requires a value"
+      [[ -z "$prepared_dataset" ]] || fail "--prepared-dataset may only be supplied once"
+      prepared_dataset=$2
       shift 2
       ;;
     --report-name)
@@ -126,11 +134,21 @@ done
 
 [[ -n "$analytics_root" ]] || fail "--analytics-root is required"
 [[ "$analytics_root" = /* ]] || fail "--analytics-root must be an absolute path"
-(( ${#run_dirs[@]} > 0 || ${#gdrive_run_ids[@]} > 0 )) || fail "at least one --run-dir or --gdrive-run-id is required"
+(( ${#run_dirs[@]} > 0 || ${#gdrive_run_ids[@]} > 0 )) || [[ -n "$prepared_dataset" ]] || fail "at least one --run-dir, --gdrive-run-id or --prepared-dataset is required"
 (( ${#run_dirs[@]} == 0 || ${#gdrive_run_ids[@]} == 0 )) || fail "local and GDrive sources cannot be mixed"
+if [[ -n "$prepared_dataset" ]]; then
+  (( ${#run_dirs[@]} == 0 && ${#gdrive_run_ids[@]} == 0 )) || fail "prepared dataset and raw source options cannot be mixed"
+  [[ "$prepared_dataset" = /* && -s "$prepared_dataset/manifest.json" ]] || fail "--prepared-dataset requires an absolute dataset directory with a manifest"
+  prepared_dataset=$(cd "$prepared_dataset" && pwd -P)
+fi
 requested_analytics_root=$analytics_root
 analytics_root=$(canonical_destination "$analytics_root") || fail \
   "--analytics-root cannot be resolved: $requested_analytics_root"
+if [[ -n "$prepared_dataset" ]]; then
+  case "$analytics_root/" in
+    "$prepared_dataset/"*) fail "--analytics-root must be outside the prepared dataset" ;;
+  esac
+fi
 resolved_run_dirs=()
 if (( ${#run_dirs[@]} > 0 )); then
 for run_dir in "${run_dirs[@]}"; do
@@ -165,7 +183,7 @@ command -v sbatch >/dev/null || fail "sbatch was not found; run this on the Slur
 if (( ${#report_args[@]} > 0 )); then
 for argument in "${report_args[@]}"; do
   case "$argument" in
-    --analytics-root|--analytics-root=*|--run-dir|--run-dir=*|--gdrive-run-id|--gdrive-run-id=*|--report-name|--report-name=*|--expected-commit|--expected-commit=*)
+    --analytics-root|--analytics-root=*|--run-dir|--run-dir=*|--gdrive-run-id|--gdrive-run-id=*|--prepared-dataset|--prepared-dataset=*|--report-name|--report-name=*|--expected-commit|--expected-commit=*)
       fail "$argument is managed by the launcher and must appear before --"
       ;;
   esac
@@ -176,6 +194,9 @@ if (( ${#gdrive_run_ids[@]} > 0 )); then
 for run_id in "${gdrive_run_ids[@]}"; do
   report_args+=(--gdrive-run-id "$run_id")
 done
+fi
+if [[ -n "$prepared_dataset" ]]; then
+  report_args+=(--prepared-dataset "$prepared_dataset")
 fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -179,6 +179,8 @@ def test_real_equivalent_deletions_retain_presence_without_choosing_af(tmp_path,
 def test_conflict_evidence_survives_preparation_and_discard(tmp_path, archived, monkeypatch):
     import shutil
     from analytics.io import archive_sources
+    from analytics.io.artifacts import content_identity
+    from analytics.io.prepared_dataset import preserve_prepared_dataset, load_prepared_dataset
     from analytics.io.reannotation import CONFLICTS_FILENAME, preserve_supplement_conflicts
 
     _, binding, source = archived
@@ -193,7 +195,9 @@ def test_conflict_evidence_survives_preparation_and_discard(tmp_path, archived, 
             json.dumps({'variant_strategy_support': {'row_count': 1}})
         )
     monkeypatch.setattr(archive_sources, 'resolve_annotation_support_paths', support)
-    pack = tmp_path / 'prepared'
+    analytics_root = tmp_path / 'report'
+    source_root = analytics_root / 'work/gdrive/calculation'
+    pack = source_root / binding['archive_tree_sha256'] / 'prepared/batch_001'
     archive_sources.prepare_source_pack(source, pack, workers=1, gnomad_reannotation=snapshot)
     assert not (pack / 'repair').exists()
     diagnostic = pack / 'derived' / CONFLICTS_FILENAME
@@ -203,8 +207,23 @@ def test_conflict_evidence_survives_preparation_and_discard(tmp_path, archived, 
     summaries = preserve_supplement_conflicts([prepared], tmp_path / 'analysis')
     assert summaries[0]['Conflicting lookup keys'] == 1
     assert summaries[0]['Observations'] == 2
+    receipt = archive_sources.source_payload(source)
+    receipt.update(schema=archive_sources.PACK_SCHEMA, preparation_version=archive_sources.PREPARATION_VERSION,
+                   archive_tree_sha256=binding['archive_tree_sha256'], archive_uri='drive:GAPH/runs/batch_001',
+                   outputs={str(p.relative_to(pack)): {**content_identity(p), 'mtime_ns': p.stat().st_mtime_ns}
+                            for p in pack.rglob('*') if p.is_file()})
+    (pack / 'prepared_source.json').write_text(json.dumps(receipt))
+    profile = tmp_path / 'profile.json'
+    profile.write_text(json.dumps({'command': ['--analytics-root', str(analytics_root), '--cache-policy', 'discard',
+                                               '--gdrive-root', 'drive:GAPH', '--gdrive-run-id', 'batch_001',
+                                               '--gnomad-reannotation', str(snapshot)]}))
+    dataset = preserve_prepared_dataset(source_root, tmp_path / 'dataset', profile, 'a' * 40)
     shutil.rmtree(pack)
     assert digest(Path(summaries[0]['Evidence'])) == before
+    loaded, supplement_id = load_prepared_dataset(dataset)
+    assert supplement_id == snapshot.stem
+    assert loaded[0].source_id == source.source_id
+    assert digest(loaded[0].prepared_cache_dir / CONFLICTS_FILENAME) == before
 
 
 @pytest.mark.parametrize('observations,expected', [({}, 'lookup_failed'),

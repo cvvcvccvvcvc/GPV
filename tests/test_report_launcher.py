@@ -44,6 +44,26 @@ def test_report_launcher_rejects_mixed_local_and_archive_inputs(tmp_path):
     assert not Path(environment["SBATCH_CAPTURE"]).exists()
 
 
+def test_report_launcher_and_worker_forward_permanent_prepared_dataset(tmp_path):
+    launcher, environment = _fixture(tmp_path)
+    dataset = tmp_path / "prepared cohort"
+    dataset.mkdir()
+    (dataset / "manifest.json").write_text('{}')
+    output = tmp_path / "analytics"
+    completed = subprocess.run([
+        "bash", str(launcher), "--analytics-root", str(output), "--prepared-dataset", str(dataset),
+        "--report-name", "prepared", "--expected-commit", COMMIT, "--", "--cache-policy", "discard",
+    ], env=environment, text=True, capture_output=True)
+    assert completed.returncode == 0, completed.stderr
+    assert _read_argv(Path(environment["SBATCH_CAPTURE"]))[-5:] == ["0", "--cache-policy", "discard", "--prepared-dataset", str(dataset)]
+    worker, project, worker_environment = _worker_fixture(tmp_path / "worker")
+    completed = subprocess.run(["bash", str(worker), str(output), "prepared", COMMIT, str(project), "0",
+                                "--cache-policy", "discard", "--prepared-dataset", str(dataset)],
+                               env=worker_environment, text=True, capture_output=True)
+    assert completed.returncode == 0, completed.stderr
+    assert _read_argv(Path(worker_environment["PYTHON_CAPTURE"]))[-4:] == ["--cache-policy", "discard", "--prepared-dataset", str(dataset)]
+
+
 def _read_argv(path: Path) -> list[str]:
     payload = path.read_bytes()
     assert payload.endswith(b"\0")

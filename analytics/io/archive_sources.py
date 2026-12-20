@@ -17,6 +17,12 @@ from analytics.io.annotation_support import resolve_annotation_support_paths
 from analytics.io.artifacts import content_identity, write_json_atomic
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory
 from analytics.io.performance import PerformanceProfile, profile_stage
+from analytics.io.prepared_dataset import (
+    PACK_SCHEMA,
+    PREPARATION_VERSION,
+    validate_prepared_receipt as _validate_prepared_receipt,
+    verify_prepared_file as _verify_prepared_file,
+)
 from analytics.io.run_inputs import SourceRun, _resolve_source_run
 from analytics.io.taxonomy_summary import resolve_taxonomy_summary_path
 from analytics.io.variant_blocks import prepare_parquet_dataset
@@ -25,8 +31,6 @@ from run_archiving.archive import build_snapshot, read_archive_manifest, restore
 from run_archiving.rclone import RcloneClient, validate_remote_root
 
 
-PREPARATION_VERSION = 4
-PACK_SCHEMA = "gaph_prepared_report_source_v1"
 SUPPORT_TSV = "derived/annotation_support/variant_strategy_support.tsv.gz"
 SUPPORT_MANIFEST = "derived/annotation_support/manifest.json"
 PATH_FIELDS = {
@@ -228,34 +232,6 @@ def load_prepared_source(directory: Path, archive_tree_sha256: str) -> SourceRun
         run_dir=directory, prepared_cache_dir=directory / "derived",
         archive_uri=payload["archive_uri"], **values,
     )
-
-
-def _validate_prepared_receipt(directory, payload, archive_tree_sha256, version, *, removable=()) -> None:
-    if (
-        payload.get("schema") != PACK_SCHEMA
-        or payload.get("preparation_version") != version
-        or payload.get("archive_tree_sha256") != archive_tree_sha256
-    ):
-        raise ValueError(f"Prepared source identity mismatch: {directory}")
-    observed = {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()}
-    if directory.is_symlink() or any(p.is_symlink() for p in directory.rglob("*")):
-        raise ValueError(f"Prepared source must not contain symlinks: {directory}")
-    if observed - set(removable) != set(payload["outputs"]) | {"prepared_source.json"}:
-        raise ValueError(f"Prepared source membership changed: {directory}")
-    for relative, expected in payload["outputs"].items():
-        _verify_prepared_file(directory, relative, expected)
-
-
-def _verify_prepared_file(directory, relative, expected):
-    path = directory / relative
-    path.resolve().relative_to(directory.resolve())
-    stat = path.stat()
-    if stat.st_size != expected["size_bytes"]:
-        raise ValueError(f"Prepared source file changed: {path}")
-    if stat.st_mtime_ns != expected["mtime_ns"] and content_identity(path) != {
-        k: expected[k] for k in ("size_bytes", "sha256")
-    }:
-        raise ValueError(f"Prepared source checksum mismatch: {path}")
 
 
 def compact_prepared_support(directory: Path, archive_tree_sha256: str) -> int:

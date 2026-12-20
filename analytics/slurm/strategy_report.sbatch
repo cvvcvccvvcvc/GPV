@@ -24,8 +24,8 @@ shift 5
 run_dirs=("${@:1:run_count}")
 shift "$run_count"
 report_args=("$@")
-if (( run_count == 0 )) && [[ " ${report_args[*]} " != *" --gdrive-run-id "* ]]; then
-    printf 'At least one local or GDrive source is required\n' >&2
+if (( run_count == 0 )) && [[ " ${report_args[*]} " != *" --gdrive-run-id "* && " ${report_args[*]} " != *" --prepared-dataset "* ]]; then
+    printf 'At least one local, GDrive or prepared dataset source is required\n' >&2
     exit 2
 fi
 

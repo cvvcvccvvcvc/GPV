@@ -165,11 +165,36 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
         pd.testing.assert_frame_equal(getattr(summaries[0], name), getattr(summaries[1], name))
     assert manager.prepare(["batch_001"])[0].source_id == prepared.source_id
     assert len(restored) == 3
+    from analytics.io.prepared_dataset import preserve_prepared_dataset, load_prepared_dataset
+
+    profile = tmp_path / "preparation.json"
+    _json(profile, {"command": ["--analytics-root", str(tmp_path / "analytics"), "--cache-policy", "keep",
+                                "--gdrive-root", "gdrive:GAPH", "--gdrive-run-id", "batch_001",
+                                "--gdrive-run-id", "batch_002", "--gdrive-run-id", "batch_003"]})
+    partial_file = tmp_path / "prepared_dataset.partial/batches/batch_001/variant_rows/manifest.json"
+    partial_file.parent.mkdir(parents=True)
+    partial_file.hardlink_to(prepared.variant_annotations_source)
+    permanent = preserve_prepared_dataset(manager.root, tmp_path / "prepared_dataset", profile, "a" * 40)
+    destination_file = permanent / "batches/batch_001/variant_rows/manifest.json"
+    assert destination_file.samefile(prepared.variant_annotations_source)
     manager.finish()
     assert prepared.run_dir.exists()  # keep mode
     manager.cache_policy = "discard"
     manager.finish()
     assert original.exists() and not prepared.run_dir.exists()
+    # Source cleanup cannot remove the permanent links, and reopening them never
+    # consults the archive provider.
+    monkeypatch.setattr(archive_module, "read_archive_manifest", lambda *a, **kw: pytest.fail("Unexpected archive query"))
+    permanent_sources, supplement = load_prepared_dataset(permanent)
+    assert supplement is None
+    assert [s.source_id for s in permanent_sources] == [s.source_id for s in prepared_many]
+    permanent_result = aggregate_variant_groups(resolve_variant_aggregation_source(
+        [s.variant_annotations_source for s in permanent_sources]), threads=1)
+    assert permanent_result.masks == summaries[1].masks
+    with pytest.raises(ValueError, match="receipt changed"):
+        receipt = permanent / "batches/batch_001/prepared_source.json"
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+        load_prepared_dataset(permanent)
 
 
 @pytest.mark.parametrize("changed", [False, True])

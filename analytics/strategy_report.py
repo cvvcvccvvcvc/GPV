@@ -97,6 +97,10 @@ def parse_args() -> argparse.Namespace:
         "--gdrive-run-id", action="append",
         help="Completed Google Drive archive run ID. Repeat for a multi-run report.",
     )
+    sources.add_argument(
+        "--prepared-dataset", type=Path,
+        help="Permanent local dataset of verified prepared report sources.",
+    )
     parser.add_argument("--gdrive-root", default=os.environ.get("GAPH_ARCHIVE_REMOTE"),
                         help="Google Drive rclone archive root; defaults to GAPH_ARCHIVE_REMOTE.")
     parser.add_argument("--gnomad-reannotation", type=Path,
@@ -314,7 +318,8 @@ def _require_local_vep_runtime(
 
 def main() -> None:
     args = parse_args()
-    args.analytics_root = resolve_analytics_root(args.analytics_root, args.run_dir or [])
+    input_dirs = args.run_dir or ([args.prepared_dataset] if args.prepared_dataset is not None else [])
+    args.analytics_root = resolve_analytics_root(args.analytics_root, input_dirs)
     with ExitStack() as stack:
         stack.enter_context(analytics_root_lock(args.analytics_root))
         if args.local_scratch is not None:
@@ -349,12 +354,19 @@ def _run_report(args: argparse.Namespace) -> None:
     firth_runtime = validate_firth_runtime()
     calculation_identity = build_calculation_identity(firth_runtime=firth_runtime)
     supplement_id = None
-    if args.gnomad_reannotation is not None:
+    if args.prepared_dataset is not None:
+        from analytics.io.prepared_dataset import load_prepared_dataset
+
+        if args.gnomad_reannotation is not None:
+            raise ValueError("A prepared dataset already binds its gnomAD supplement")
+        prepared_sources, supplement_id = load_prepared_dataset(args.prepared_dataset)
+    elif args.gnomad_reannotation is not None:
         from reannotation.store import load_snapshot
 
         args.gnomad_reannotation = args.gnomad_reannotation.expanduser().resolve()
         load_snapshot(args.gnomad_reannotation)
         supplement_id = args.gnomad_reannotation.stem
+    if supplement_id is not None:
         calculation_identity = {**calculation_identity, "gnomad_supplement": supplement_id}
     if args.duckdb_temp_limit_gb is not None:
         if args.duckdb_temp_limit_gb < 1:
@@ -391,11 +403,14 @@ def _run_report(args: argparse.Namespace) -> None:
             performance_profile=source_profile,
             gnomad_reannotation=args.gnomad_reannotation,
         )
-        with source_profile.stage("Google Drive source preparation"):
+        with source_profile.stage("Google Drive source preparation") as timing:
+            timing["metrics"] = {"prepared_source_root": str(archive_sources.root)}
             source_runs = validate_resolved_source_runs(
                 archive_sources.prepare(args.gdrive_run_id, compact_legacy_support=args.compact_legacy_prepared_support),
                 clinvar_vcf=args.clinvar_vcf,
             )
+    elif args.prepared_dataset is not None:
+        source_runs = validate_resolved_source_runs(prepared_sources, clinvar_vcf=args.clinvar_vcf)
     else:
         source_runs = resolve_source_runs(args.run_dir, clinvar_vcf=args.clinvar_vcf)
         if args.gnomad_reannotation is not None:

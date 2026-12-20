@@ -139,6 +139,51 @@ def test_busy_analytics_root_fails_before_source_resolution(
             strategy_report.main()
 
 
+def test_prepared_dataset_report_retains_inputs_on_discard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from analytics.io import prepared_dataset
+
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    manifest = dataset / "manifest.json"
+    manifest.write_text("{}")
+    clinvar = tmp_path / "clinvar.vcf.gz"
+    clinvar.touch()
+    Path(f"{clinvar}.tbi").touch()
+    workspace = SimpleNamespace(analysis_dir=tmp_path / "analytics" / "analysis")
+    work = workspace.analysis_dir / "work"
+    work.mkdir(parents=True)
+    sources = (SimpleNamespace(variant_annotation_descriptor={"vep_config": {"release": "116"}}),)
+    supplement = "a" * 64
+    monkeypatch.setattr("sys.argv", [
+        "strategy_report", "--analytics-root", str(tmp_path / "analytics"),
+        "--prepared-dataset", str(dataset), "--clinvar-vcf", str(clinvar),
+        "--report-name", "combined", "--cache-policy", "discard", "--vep-release", "116",
+    ])
+    monkeypatch.setattr(strategy_report, "_default_phylop_bigwig", lambda: None)
+    monkeypatch.setattr(strategy_report, "validate_firth_runtime", lambda: None)
+    monkeypatch.setattr(strategy_report, "build_calculation_identity", lambda **kwargs: {})
+    monkeypatch.setattr(strategy_report, "_require_local_vep_runtime", lambda **kwargs: None)
+    monkeypatch.setattr(prepared_dataset, "load_prepared_dataset", lambda path: (sources, supplement))
+    monkeypatch.setattr(strategy_report, "validate_resolved_source_runs", lambda value, **kwargs: value)
+    monkeypatch.setattr(strategy_report, "resolve_source_runs", lambda *args, **kwargs: pytest.fail("raw source resolution"))
+    monkeypatch.setattr(strategy_report, "resolve_analysis_workspace", lambda *args, **kwargs: workspace)
+
+    def build_report(args, source_runs, scientific_config, resolved_workspace, **kwargs):
+        assert args.prepared_dataset == dataset
+        assert source_runs == sources
+        assert scientific_config["gnomad_supplement"] == supplement
+        assert kwargs["calculation_identity"]["gnomad_supplement"] == supplement
+        assert resolved_workspace is workspace
+        return SimpleNamespace(finish=lambda **kwargs: None, total_wall_seconds=0)
+
+    monkeypatch.setattr(strategy_report, "_build_report", build_report)
+    strategy_report.main()
+    assert manifest.read_text() == "{}"
+    assert not work.exists()
+
+
 def test_clinvar_default_prefers_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -227,6 +272,7 @@ def test_local_vep_preflight_runs_before_workspace_resolution(
         vep_result_cache_tile_size_bp=1,
         run_dir=[tmp_path / "run"],
         gdrive_run_id=None,
+        prepared_dataset=None,
         gnomad_reannotation=None,
         cache_policy="keep",
         duckdb_temp_limit_gb=None,

@@ -125,7 +125,7 @@ and a reserve. Before each restore the loader requires room in its workspace
 budget for twice that archive's bytes in addition to everything already staged;
 this admission check is not a measurement of peak disk use or user quota.
 
-`--cache-policy keep` is the default for both source modes. `discard` uses a
+`--cache-policy keep` is the default for all source modes. `discard` uses a
 separate owned workspace for newly calculated caches and large intermediate
 tables, releases it after a successful report, and preserves checkpoints after
 failure. It does not delete existing persistent caches or local source runs.
@@ -136,6 +136,42 @@ not the quota of the whole shared filesystem: select it from the remaining
 user allocation after references, environments, existing caches, and reports.
 `--duckdb-temp-limit-gb` bounds per-calculation spill; archive mode defaults to
 16 GiB. A budget error preserves completed source checkpoints for resume.
+
+### Permanent prepared datasets
+
+To retain an already prepared archive cohort, publish its current v4 packs
+outside the report workspace using hardlinks on the same filesystem. The
+preparation profile identifies the archived runs and the selected gnomAD
+snapshot. The producer revision is recorded in the permanent manifest. This
+can run while a report reads complete packs and before its discard cleanup.
+
+```bash
+python -m analytics.io.prepared_dataset \
+  --source-root "$PREPARED_WORKSPACE_ROOT" \
+  --destination "$DATASET_ROOT" \
+  --preparation-profile "$REPORT_PREPARATION_PROFILE" \
+  --producer-commit "$PREPARATION_COMMIT"
+```
+
+The command verifies each receipt and publishes the manifest atomically.
+Interrupted publication keeps hardlinks in a `.partial` directory for retry.
+It reuses the existing files, including materialized supplement observations.
+The permanent dataset is an immutable report input. A complete run in discard
+mode releases its calculation workspace but retains the input dataset.
+
+```bash
+bash analytics/slurm/submit_strategy_report.sh \
+  --analytics-root "$ANALYTICS_ROOT" \
+  --prepared-dataset "$DATASET_ROOT" \
+  --report-name strategy_compare \
+  --expected-commit "$INTENDED_COMMIT" \
+  -- --cache-policy discard --local-scratch /tmp --duckdb-temp-limit-gb 64
+```
+
+The prepared-data reader verifies the dataset manifest, receipts and the
+pinned supplement identity without contacting the archive provider. Use the
+same local ClinVar, phyloP, and VEP references required for ordinary reports.
+The prepared-source contract is in [Analytics Contract](analytics_contract.md#immutability-and-verification).
 
 ### Capacity check for a large archived cohort
 
