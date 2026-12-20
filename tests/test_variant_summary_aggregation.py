@@ -291,7 +291,7 @@ def test_variant_groups_keep_gene_specific_context_and_consequence(tmp_path: Pat
             result.allele_gene_groups["gnomad_status"].eq("lookup_failed"),
             "variant_count",
         ].sum()
-    ) == 1
+    ) == 0
     assert result.gnomad_af_summary.iloc[0]["Median gnomAD AF"] == 0.01
     s2_af = result.gnomad_af_summary.set_index("strategy").loc["s2"]
     assert s2_af["Count"] == 1
@@ -403,7 +403,7 @@ def test_allele_evidence_is_reconciled_independently_of_row_order(
 
         contexts = result.allele_gene_groups.set_index("gene_id")
         assert set(contexts["clinvar_category"]) == {"P/LP"}
-        assert contexts.loc["gene_a", "gnomad_status"] == "lookup_failed"
+        assert contexts.loc["gene_a", "gnomad_status"] == "found"
         assert contexts.loc["gene_b", "gnomad_status"] == "found"
 
         pathogenic = result.pathogenic_rows.iloc[0]

@@ -166,9 +166,8 @@ supplements retain full precision. One precise AF and its exact six-digit
 round-trip are compatible, and reconciliation retains that precise value.
 Distinct precise values still conflict even if they round alike; there is no
 arbitrary tolerance or choice between them. This reconciliation reads existing
-prepared packs unchanged. Previously successful reconciliations are unchanged,
-so their cache identities remain valid. VEP consequences, target context, and
-lookup outcome remain gene-context evidence.
+prepared packs unchanged. VEP consequences and target context remain gene-context
+evidence. The original lookup outcome is retained for source diagnostics.
 
 Every annotation source resolves its own historical gnomAD failure intervals
 before it is combined with other sources. All consumers use the same outcome,
@@ -178,6 +177,8 @@ level a positive observation takes precedence, then a successful absence, then
 an unresolved lookup. Invalid normalized keys and genuine unresolved outcomes
 remain unavailable for the gnomAD denominator. QC counts these as unique
 candidate alleles, while source and conservation diagnostics may count contexts.
+All scientific gnomAD overlap plots, including target-context and consequence
+stratification, use the resolved allele-level outcome.
 
 The indexed ClinVar VCF used for validation must match the portable content
 identity recorded by every source run. It may be located at a different path

@@ -338,9 +338,9 @@ def aggregate_variant_groups(
 
         started = time.perf_counter()
         allele_gene_groups = connection.execute(
-            "SELECT strategy_mask, gene_id, event_type, target_context, gnomad_status, "
-            "consequence, clinvar_category, count(*) AS variant_count "
-            "FROM allele_gene_rows GROUP BY ALL ORDER BY ALL"
+            "SELECT c.strategy_mask, c.gene_id, c.event_type, c.target_context, a.gnomad_status, "
+            "c.consequence, c.clinvar_category, count(*) AS variant_count "
+            "FROM allele_gene_rows c JOIN global_alleles a USING (variant_id) GROUP BY ALL ORDER BY ALL"
         ).fetchdf()
         timings["allele_gene_aggregates"] = time.perf_counter() - started
         pathogenic_context_rows = connection.execute(
