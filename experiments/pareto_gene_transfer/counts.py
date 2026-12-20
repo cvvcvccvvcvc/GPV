@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import time
 
+import duckdb
 import numpy as np
 
 from analytics.analyses.joint_filters import (
@@ -14,6 +16,9 @@ from analytics.analyses.joint_filters import (
     signature_offsets,
 )
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
+from analytics.io.duckdb import set_duckdb_temp_directory
+from analytics.io.variant_source import sql_string
+from .inputs import Block, prepare_calls
 
 
 def grid_axes(strategy_count: int) -> tuple[tuple, ...]:
@@ -156,3 +161,20 @@ class GeneCounts:
             result.exclusion_delta = dict(zip(arrays["delta_gene_ids"].tolist(), arrays["exclusion_delta"]))
             result.global_delta = arrays["global_delta"]
         return result
+
+
+def process_block(block: Block, strategies: tuple[str, ...], checkpoint: Path,
+                  threads: int, memory_limit: str, temp_dir: Path) -> tuple[int, float]:
+    """Compute one allele-disjoint block in an independent DuckDB worker."""
+    started = time.monotonic()
+    temp_dir.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect() as connection:
+        connection.execute(f"SET threads={threads}")
+        connection.execute("SET preserve_insertion_order=false")
+        connection.execute(f"SET memory_limit={sql_string(memory_limit)}")
+        set_duckdb_temp_directory(connection, temp_dir)
+        prepare_calls(connection, block, strategies)
+        result = GeneCounts(len(strategies))
+        result.add_calls(connection, "study_calls")
+        result.save(checkpoint)
+    return len(result.local), time.monotonic() - started

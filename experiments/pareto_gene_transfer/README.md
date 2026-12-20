@@ -21,10 +21,11 @@ cd "$GAPH_CODE"
 bash experiments/pareto_gene_transfer/slurm/submit.sh \
   "$GAPH_ROOT/prepared_datasets/all39_grch38_c4a3c290" batch_001 \
   "$GAPH_ROOT/experiments/pareto_gene_transfer/batch_001" \
-  "$(git rev-parse HEAD)" --retention-target 0.8
+  "$(git rev-parse HEAD)" --retention-target 0.8 --workers 8
 ```
 
-Resource overrides are `GAPH_PARETO_CPUS`, `GAPH_PARETO_MEMORY` and `GAPH_PARETO_TIME`. Use a separate output directory and `--limit-blocks 1` for a smoke run; its manifest marks the result as partial. Retrying the identical run reuses completed checkpoints. Source evidence stays immutable. No provider requests or pipeline computation occur.
+Resource overrides are `GAPH_PARETO_CPUS`, `GAPH_PARETO_MEMORY` and `GAPH_PARETO_TIME`.
+Genomic blocks are independent; `--workers` partitions the allocated CPUs and DuckDB memory among processes. Use a separate output directory and `--limit-blocks 1` for a smoke run; its manifest marks the result as partial. Retrying the identical run reuses completed checkpoints. Source evidence stays immutable. No provider requests or pipeline computation occur.
 
 Results are `tables/global_grid.tsv.gz`, `tables/gene_transfer.tsv`, `tables/summary.json`, `performance.json` and `manifest.json`. Losses in the table are proportions; multiply by 100 for percentage points. `figures.py` renders the completed tables locally with Matplotlib and the standard library.
 

@@ -86,7 +86,11 @@ def test_local_efficiency_compares_compromise_at_realized_retention():
 
 
 def test_prepare_calls_reconciles_alleles_and_uses_primary_snv_strategies(tmp_path):
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+
     from analytics.io.gnomad_status import bind_gnomad_status
+    from experiments.pareto_gene_transfer.counts import process_block
     from analytics.io.variant_source import VariantTableSource
     from experiments.pareto_gene_transfer.inputs import Block, prepare_calls
 
@@ -114,6 +118,13 @@ def test_prepare_calls_reconciles_alleles_and_uses_primary_snv_strategies(tmp_pa
                 ('1:3:A>AT', 'a', 'one', '2:500:3')
             ) s(variant_key, gene_id, strategy, ortholog_support_profile)
         """)
-        prepare_calls(connection, Block("1_0", bind_gnomad_status(annotations, None), support), ("one",))
+        block = Block("1_0", bind_gnomad_status(annotations, None), support)
+        prepare_calls(connection, block, ("one",))
         actual = connection.execute("SELECT variant_key, gene_id, gnomad_status FROM study_calls ORDER BY variant_key").fetchall()
         assert actual == [("1:1:A>G", "a", "found"), ("1:2:C>T", "a", "not_found")]
+    checkpoint = tmp_path / "worker.npz"
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as executor:
+        gene_count, elapsed = executor.submit(process_block, block, ("one",), checkpoint, 1,
+                                               "512MiB", tmp_path / "work" / "duckdb").result()
+    assert gene_count == 1 and elapsed >= 0
+    assert GeneCounts.load(checkpoint).global_counts()[0, 0, 0, 0].tolist() == [1, 1, 0]

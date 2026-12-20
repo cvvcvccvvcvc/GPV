@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import multiprocessing
 import json
 from pathlib import Path
 import subprocess
@@ -11,10 +13,12 @@ import time
 import duckdb
 
 from analytics.io.artifacts import write_json_atomic
-from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
-from .counts import GeneCounts
+from analytics.io.duckdb import (
+    available_cpu_count, configure_duckdb_memory, _memory_limit_setting, _parse_memory_setting,
+)
+from .counts import GeneCounts, process_block
 from .evaluation import evaluate
-from .inputs import load_inputs, prepare_calls
+from .inputs import load_inputs
 
 
 def main() -> None:
@@ -24,7 +28,10 @@ def main() -> None:
     parser.add_argument("--outdir", type=Path, required=True)
     parser.add_argument("--retention-target", type=float, default=0.8)
     parser.add_argument("--limit-blocks", type=int, help="Smoke check only; restrict the number of genomic blocks")
+    parser.add_argument("--workers", type=int, default=1, help="Independent genomic-block workers")
     args = parser.parse_args()
+    if not 1 <= args.workers <= available_cpu_count():
+        parser.error("--workers must fit within the allocated CPU count")
     if args.limit_blocks is not None and args.limit_blocks < 1:
         parser.error("--limit-blocks must be positive")
     if not 0 < args.retention_target <= 1:
@@ -62,28 +69,39 @@ def main() -> None:
     strategy_count = len(inputs.strategies)
     counts = GeneCounts(strategy_count)
     processed, reused = 0, 0
+    total_cpus = available_cpu_count()
+    threads = max(1, total_cpus // args.workers)
     with duckdb.connect() as connection:
-        threads = available_cpu_count()
-        connection.execute(f"SET threads={threads}")
-        connection.execute("SET preserve_insertion_order=false")
-        set_duckdb_temp_directory(connection, output / "tmp" / "duckdb")
-        memory = configure_duckdb_memory(connection, threads)
-        print(f"DuckDB resources: {threads} CPUs, {memory['memory_limit']}", flush=True)
-        for number, block in enumerate(blocks, 1):
-            checkpoint = checkpoint_dir / f"{number:04d}.npz"
-            block_started = time.monotonic()
-            if checkpoint.exists():
-                partial = GeneCounts.load(checkpoint)
-                reused += 1
-            else:
-                prepare_calls(connection, block, inputs.strategies)
-                partial = GeneCounts(strategy_count)
-                partial.add_calls(connection, "study_calls")
-                partial.save(checkpoint)
+        memory = configure_duckdb_memory(connection, total_cpus)
+    per_worker_memory = _memory_limit_setting(_parse_memory_setting(memory["memory_limit"]) / args.workers)
+    print(f"DuckDB resources: {args.workers} block workers, {threads} CPUs and "
+          f"{per_worker_memory} per worker", flush=True)
+    pending = []
+    for number, block in enumerate(blocks, 1):
+        checkpoint = checkpoint_dir / f"{number:04d}.npz"
+        if checkpoint.exists():
+            counts.merge(GeneCounts.load(checkpoint))
+            reused += 1
+        else:
+            pending.append((number, block, checkpoint))
+    if reused:
+        print(f"Reused {reused}/{len(blocks)} completed blocks", flush=True)
+    if pending:
+        with ProcessPoolExecutor(max_workers=args.workers,
+                                 mp_context=multiprocessing.get_context("spawn")) as executor:
+            futures = {
+                executor.submit(process_block, block, inputs.strategies, checkpoint, threads,
+                                per_worker_memory, output / "tmp" / f"duckdb-{number:04d}"):
+                                (number, block.name, checkpoint)
+                for number, block, checkpoint in pending
+            }
+            for future in as_completed(futures):
+                number, name, checkpoint = futures[future]
+                gene_count, elapsed = future.result()
+                counts.merge(GeneCounts.load(checkpoint))
                 processed += 1
-            counts.merge(partial)
-            print(f"Block {number}/{len(blocks)} ({block.name}), "
-                  f"{len(partial.local)} genes, {time.monotonic() - block_started:.1f} s", flush=True)
+                print(f"Completed {processed + reused}/{len(blocks)}, block {number} ({name}), "
+                      f"{gene_count} genes, {elapsed:.1f} s", flush=True)
 
     evaluated_at = time.monotonic()
     summary = evaluate(counts, inputs.gene_ids, args.retention_target, output / "tables")
@@ -91,7 +109,8 @@ def main() -> None:
         "wall_seconds_this_invocation": round(time.monotonic() - started, 3),
         "evaluation_seconds": round(time.monotonic() - evaluated_at, 3),
         "processed_blocks": processed, "reused_blocks": reused,
-        "duckdb_threads": threads, "duckdb_memory": memory,
+        "block_workers": args.workers, "duckdb_threads_per_worker": threads,
+        "duckdb_memory_per_worker": per_worker_memory, "duckdb_memory": memory,
     }
     write_json_atomic(output / "tables" / "summary.json", summary)
     write_json_atomic(output / "performance.json", performance)
