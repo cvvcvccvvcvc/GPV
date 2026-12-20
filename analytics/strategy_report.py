@@ -680,7 +680,8 @@ def _build_report(
             eligible_gene_ids_by_strategy=eligible_gene_ids_by_strategy,
             analytics_dir=analytics_dir,
         )
-        write_pathogenic_csv(pathogenic_analysis.variants, clinical_support, analytics_dir / "pathogenic_clinvar_support.csv")
+        pathogenic_evidence = write_pathogenic_csv(pathogenic_analysis.variants, clinical_support,
+                                                   analytics_dir / "pathogenic_clinvar_support.csv")
         timing["metrics"] = {
             "variants": int(len(pathogenic_analysis.variants)),
             "conditions": int(
@@ -777,7 +778,7 @@ def _build_report(
             (
                 "pathogenic-clinvar-hits",
                 "Pathogenic ClinVar Hits",
-                build_pathogenic_variant_sections(pathogenic_analysis),
+                build_pathogenic_variant_sections(pathogenic_analysis, pathogenic_evidence),
             ),
             ("candidates", "Candidate Profile", candidate_sections),
             (

@@ -9,6 +9,7 @@ import pandas as pd
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.io.artifacts import write_text_atomic
 from analytics.io.duckdb import available_cpu_count, configure_duckdb_memory, set_duckdb_temp_directory
+from analytics.io.gnomad_status import bind_gnomad_status, collapsed_status_sql
 from analytics.io.variant_source import variant_source_sql
 from genomics.variants import parse_variant_key
 from .basic_filtering import _resolve_filter_sources, candidate_position_sql
@@ -17,6 +18,7 @@ from .variant_summary_aggregation import _register_reference_tables
 
 def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
     annotations, support = _resolve_filter_sources(inputs.variant_annotation_sources, inputs.variant_strategy_support_sources)
+    annotations = bind_gnomad_status(annotations, inputs.annotation_failure_tsvs)
     keys = keys.drop_duplicates().to_frame("variant_key")
     with TemporaryDirectory(prefix=".clinical_support.", dir=inputs.derived_dir) as temporary, duckdb.connect() as db:
         threads = available_cpu_count()
@@ -28,10 +30,14 @@ def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
         pos = candidate_position_sql()
         rows = db.execute(f"""
             WITH called AS (SELECT s.* FROM {variant_source_sql(support)} s SEMI JOIN clinical_keys USING (variant_key)),
-            annotations AS (SELECT * FROM {variant_source_sql(annotations)} SEMI JOIN clinical_keys USING (variant_key))
+            annotations AS (SELECT * FROM {variant_source_sql(annotations)} SEMI JOIN clinical_keys USING (variant_key)),
+            allele_status AS (SELECT variant_key, {collapsed_status_sql('row_gnomad_status')} AS gnomad_status
+                              FROM annotations GROUP BY variant_key)
             SELECT s.*, coalesce(c.target_context,'other') AS target_context,
-                a.vep_status, a.vep_primary_consequence, a.vep_consequence_terms, a.vep_transcript_id, a.vep_mane_select
+                a.vep_status, a.vep_primary_consequence, a.vep_consequence_terms, a.vep_transcript_id, a.vep_mane_select,
+                allele_status.gnomad_status
             FROM called s JOIN annotations a USING (variant_key, gene_id) JOIN gene_begins g ON g.gene_id=a.gene_id
+            JOIN allele_status ON allele_status.variant_key=s.variant_key
             LEFT JOIN target_contexts c ON c.gene_id=a.gene_id AND ({pos}) >= c.start0 AND ({pos}) < c.end0
         """).fetchdf()
     if rows.duplicated(["variant_key", "gene_id", "strategy"]).any():
@@ -42,7 +48,7 @@ def clinical_support_rows(inputs, keys: pd.Series) -> pd.DataFrame:
     return rows
 
 
-def write_pathogenic_csv(variants: pd.DataFrame, evidence: pd.DataFrame, output: Path) -> None:
+def write_pathogenic_csv(variants: pd.DataFrame, evidence: pd.DataFrame, output: Path) -> pd.DataFrame:
     context = evidence.loc[evidence.variant_key.isin(variants.variant_key)].copy()
     if set(context.variant_key) != set(variants.variant_key):
         raise ValueError("Some pathogenic alleles have no matching strategy evidence for QC")
@@ -58,3 +64,4 @@ def write_pathogenic_csv(variants: pd.DataFrame, evidence: pd.DataFrame, output:
     context = context.merge(variants[["variant_key", *extra]], on="variant_key", validate="many_to_one")
     context = context.sort_values(["variant_key", "gene_id", "strategy"])
     write_text_atomic(output, context.to_csv(index=False))
+    return context

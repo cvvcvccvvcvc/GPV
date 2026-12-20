@@ -1,16 +1,33 @@
 /* Compact P/LP data only. All controls share one allele-level selection. */
 const PathogenicView = (() => {
   function select(config, state) {
-    return config.variants.filter(row =>
-      (state.type === 'all' || row.type === state.type) &&
-      (state.view !== 'union' || (
-        (!state.orthologEnabled || (row.support !== null && row.support >= state.orthologMin)) &&
-        (!state.strategyEnabled || row.strategies.length >= state.strategyMin)
-      )));
+    const union = state.view === 'union';
+    const thresholds = [state.orthologMin, union ? state.strategyMin : 0, state.depth, state.radius];
+    const byAllele = new Map();
+    for (const [key, gene, strategy, profile] of config.calls) {
+      if (union && strategy === config.excludedStrategy) continue;
+      if (!byAllele.has(key)) byAllele.set(key, new Map());
+      const byGene = byAllele.get(key);
+      if (!byGene.has(gene)) byGene.set(gene, []);
+      byGene.get(gene).push(['all', 0, profile, gene, strategy]);
+    }
+    const selected = [];
+    for (const row of config.variants) {
+      if (state.type !== 'all' && row.type !== state.type) continue;
+      const calls = [];
+      for (const geneCalls of byAllele.get(row.key)?.values() || []) {
+        for (const {call, surviving} of SupportFilters.passingGene(geneCalls, row.type, thresholds)) {
+          calls.push({variant_key: row.key, gene_id: call[3], strategy: call[4], alt_support_ortholog_count: surviving});
+        }
+      }
+      if (calls.length) selected.push({...row, calls, strategies: [...new Set(calls.map(call => call.strategy))]});
+    }
+    return selected;
   }
   function summarize(config, state) {
     const variants = select(config, state);
     const keys = new Set(variants.map(row => row.key));
+    const selectedByKey = new Map(variants.map(row => [row.key, row]));
     const labels = state.view === 'union' ? ['union'] : config.strategies.map(s => s.key);
     const groups = row => state.view === 'union' ? ['union'] : row.strategies;
     const stars = new Map(), consequences = new Map();
@@ -22,10 +39,12 @@ const PathogenicView = (() => {
     variants.forEach(row => groups(row).forEach(group => increment(stars, group,
       config.starOrder.includes(row.stars) ? row.stars : 'Unmapped')));
     // Context rows are unique allele–gene observations, with their own strategy membership.
-    config.contexts.filter(row => keys.has(row.key)).forEach(row =>
-      groups(row).forEach(group => increment(consequences, group, row.group)));
+    config.contexts.filter(row => keys.has(row.key)).forEach(row => {
+      const strategies = new Set(selectedByKey.get(row.key).calls.filter(call => call.gene_id === String(row.gene)).map(call => call.strategy));
+      if (strategies.size) (state.view === 'union' ? ['union'] : strategies).forEach(group => increment(consequences, group, row.group));
+    });
     const support = new Map(labels.map(label => [label, new Map()]));
-    config.support.filter(row => keys.has(row.variant_key)).forEach(row => {
+    variants.filter(row => row.type === 'snv').flatMap(row => row.calls).forEach(row => {
       const group = state.view === 'union' ? 'union' : row.strategy;
       const observations = support.get(group);
       const previous = observations.get(row.variant_key);
@@ -51,7 +70,15 @@ const PathogenicView = (() => {
     ).map(row => [row.condition_key, {name: row.condition, count: row.variant_count, total: row.total_variant_count}]));
     return {observed, background, total: variants.length};
   }
-  return {select, summarize, conditions};
+  function selectedCsv(rows, variants) {
+    const columns = rows[0], indices = ['variant_key', 'gene_id', 'strategy'].map(name => columns.indexOf(name));
+    const selected = new Set(variants.flatMap(row => row.calls.map(call =>
+      JSON.stringify([call.variant_key, call.gene_id, call.strategy]))));
+    const quote = value => '"' + String(value).replace(/"/g, '""') + '"';
+    const passing = rows.slice(1).filter(row => selected.has(JSON.stringify(indices.map(index => row[index]))));
+    return [columns, ...passing].map(row => row.map(quote).join(',')).join('\n') + '\n';
+  }
+  return {select, summarize, conditions, selectedCsv};
 })();
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -61,25 +88,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const control = role => controls.querySelector('[data-role="' + role + '"]');
   const conditionControl = role => conditionsControls.querySelector('[data-role="' + role + '"]');
   const names = new Map(config.strategies.map(s => [s.key, s.label]));
-  names.set('union', 'All strategies · Union');
+  names.set('union', config.unionLabel);
+  control('strategy-min').max = config.strategies.filter(s => s.key !== config.excludedStrategy).length;
   config.strategies.forEach(s => conditionControl('strategy').add(new Option(s.label, s.key)));
   const number = role => {
     const input = control(role);
     const parsed = Number(input.value);
-    const value = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : Number(input.defaultValue);
+    const max = input.max === '' ? Infinity : Number(input.max);
+    const value = Number.isFinite(parsed) && parsed >= 0 ? Math.min(max, Math.floor(parsed)) : 0;
     input.value = value;
     return value;
   };
   const state = () => ({
     view: control('view').value, type: control('type').value,
-    orthologEnabled: control('ortholog-enabled').checked, orthologMin: number('ortholog-min'),
-    strategyEnabled: control('strategy-enabled').checked, strategyMin: number('strategy-min'),
+    orthologMin: number('ortholog-min'), strategyMin: number('strategy-min'),
+    depth: Number(control('taxonomy').value), radius: number('radius'),
   });
   const label = (s, count) => {
     const filters = [];
-    if (s.view === 'union' && s.orthologEnabled) filters.push('orthologs ≥ ' + s.orthologMin);
-    if (s.view === 'union' && s.strategyEnabled) filters.push('strategies ≥ ' + s.strategyMin);
-    return (s.view === 'union' ? 'All strategies · Union' : 'By strategy · unfiltered support') +
+    if (s.orthologMin) filters.push('orthologs ≥ ' + s.orthologMin);
+    if (s.view === 'union' && s.strategyMin) filters.push('strategies ≥ ' + s.strategyMin);
+    if (s.depth) filters.push(config.lineage[s.depth]);
+    if (s.radius && s.type !== 'indel') filters.push('SNV radius ' + s.radius + ' bp');
+    return (s.view === 'union' ? config.unionLabel : 'Compare all strategies') +
       ' · ' + ({all: 'SNV + INDEL', snv: 'SNV', indel: 'INDEL'}[s.type]) + ' · ' +
       (filters.join(' AND ') || 'no support filters') + ' · ' + count.toLocaleString() + ' unique P/LP alleles';
   };
@@ -153,9 +184,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function render() {
     const s = state(), view = PathogenicView.summarize(config, s);
-    document.getElementById('pathogenic-union-filters').hidden = s.view !== 'union';
-    control('ortholog-min').disabled = !s.orthologEnabled;
-    control('strategy-min').disabled = !s.strategyEnabled;
+    control('strategy-min').disabled = s.view !== 'union';
+    control('radius').disabled = s.type === 'indel';
     conditionControl('strategy').disabled = s.view === 'union';
     // Display the actual group in the disabled selector, rather than a stale strategy name.
     const selector = conditionControl('strategy');
@@ -194,9 +224,31 @@ document.addEventListener('DOMContentLoaded', () => {
   conditionsControls.querySelectorAll('select').forEach(input => input.addEventListener('change', renderConditions));
   conditionControl('search').addEventListener('input', renderConditions);
   document.querySelectorAll('[data-pathogenic-reset]').forEach(button => button.addEventListener('click', () => {
-    control('type').value = 'all'; control('ortholog-enabled').checked = false; control('strategy-enabled').checked = false;
-    control('ortholog-min').value = 6; control('strategy-min').value = 2; render();
+    control('type').value = 'all'; control('view').value = 'strategy';
+    ['ortholog-min', 'strategy-min', 'taxonomy', 'radius'].forEach(role => control(role).value = '0');
+    render();
   }));
+  const exportButton = document.getElementById('pathogenic-export-selection');
+  exportButton?.addEventListener('click', async () => {
+    const s = state();
+    const variants = PathogenicView.select(config, s);
+    exportButton.disabled = true;
+    const status = document.getElementById('pathogenic-export-status');
+    status.textContent = '';
+    try {
+      const compressed = Uint8Array.from(atob(config.export), c => c.charCodeAt(0));
+      const rows = await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+      const blob = new Blob([PathogenicView.selectedCsv(rows, variants)], {type: 'text/csv;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `pathogenic_clinvar_support_selected_${s.view}_${s.type}_orth${s.orthologMin}_strat${s.view === 'union' ? s.strategyMin : 0}_depth${s.depth}_radius${s.type === 'indel' ? 0 : s.radius}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      status.textContent = 'CSV export failed: ' + error.message;
+    } finally { exportButton.disabled = false; }
+  });
   document.getElementById('pathogenic-open-qc').addEventListener('click', () => openTab('qc', 'pathogenic-qc-cases'));
   document.getElementById('pathogenic-edit-filters')?.addEventListener('click', () => openTab('pathogenic-clinvar-hits', 'pathogenic-controls'));
   render();

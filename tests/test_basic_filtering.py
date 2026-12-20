@@ -62,10 +62,22 @@ def test_joint_filters_keep_support_within_one_gene_and_strategy():
                                    target_context="all", consequence_mask=0, label_class="pathogenic", phyloP100way=0.0))
     packed = union_filter_data(background, calls.assign(vep_status="missing", vep_consequence_terms=""), {"1", "2"}, set(keys))
     rows = gzip.decompress(base64.b64decode(packed)).decode()
-    js = Path("analytics/reporting/clinical_models.js").read_text()
+    js = (Path("analytics/reporting/support_filters.js").read_text() + "\n"
+          + Path("analytics/reporting/clinical_models.js").read_text())
     output = subprocess.run(["node", "-e", js + f"\nconst rows = {rows}; const thresholds = {json.dumps(thresholds)};\n" +
                             "console.log(JSON.stringify(thresholds.map(t => ClinicalModels.calculate(rows, "
                             "{type:'snv', context:'all', mask:0, thresholds:t, mode:'unadjusted'}).row.pathogenic_observed)));"],
+                            check=True, text=True, capture_output=True)
+    assert json.loads(output.stdout) == expected
+    config = {"variants": [{"key": key, "type": "snv"} for key in keys],
+              "calls": [[r.variant_key, r.gene_id, r.strategy,
+                         [[int(value) for value in bucket.split(":")] for bucket in r.ortholog_support_profile.split(";")]]
+                        for r in calls.itertuples(index=False)], "excludedStrategy": "excluded"}
+    script = Path("analytics/reporting/pathogenic_variants.js").read_text()
+    output = subprocess.run(["node", "-e", js + "\nconst document={addEventListener(){}};\n" + script +
+                            f"\nconst config = {json.dumps(config)}; const thresholds = {json.dumps(thresholds)};\n" +
+                            "console.log(JSON.stringify(thresholds.map(([orthologMin,strategyMin,depth,radius]) => "
+                            "PathogenicView.select(config,{view:'union',type:'snv',orthologMin,strategyMin,depth,radius}).length)));"],
                             check=True, text=True, capture_output=True)
     assert json.loads(output.stdout) == expected
 
@@ -482,4 +494,5 @@ def test_clinical_support_csv_preserves_gene_strategy_evidence(tmp_path, referen
     assert data.ortholog_support_profile.tolist() == ["2:500:3", "2:500:1", "2:500:12"]
     assert data.nearest_indel_type.tolist() == ["insertion"] * 3
     assert data.target_context.tolist() == ["cds"] * 3
+    assert data.gnomad_status.tolist() == ["not_found"] * 3
     assert data.groupby("variant_key").strategy.nunique().tolist() == [2,1]

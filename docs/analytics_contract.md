@@ -258,15 +258,14 @@ likelihood-ratio test for the ALT-observation coefficient.
 ### Pathogenic ClinVar Hits
 
 Pathogenic and likely-pathogenic subtypes remain distinct in detail tables but
-are combined in plots. `By strategy` preserves separate strategy groups.
-`All strategies · Union` counts each normalized allele once and offers two
-independent minimum-support filters, initially 6 orthologs and 2 strategies.
-Enabled filters combine with AND; variant type applies to every chart and QC.
-Ortholog support is the maximum in one gene–strategy context, never a sum.
-Strategy support counts distinct calling strategies. The joint rule requires
-six orthologs in at least one context and calls from at least two strategies,
-not six orthologs in each strategy. These are exploratory stability filters,
-not independent biological replications or calibrated benignity thresholds.
+are combined in plots. Pathogenic ClinVar Hits and QC use the same exact
+allele–gene–strategy profiles and four-filter rule as Basic Filtering and
+ClinVar Association. The Union excludes minimap2 map-ont. Compare all
+strategies applies clade, SNV indel radius, and ortholog thresholds separately
+to each strategy, with the strategy minimum disabled. All thresholds start at
+zero. The same eligible gene and strategy rows determine the allele, consequence,
+support and condition plots. The condition background is fixed for the chosen
+strategy or primary Union. These are exploratory stability filters.
 
 The compact P/LP payload retains allele–gene consequence rows with their own
 strategy memberships and allele–condition memberships. Client-side filtering
@@ -275,12 +274,16 @@ candidate archives. Consequences count allele–gene observations, including in
 Union; other counts use distinct alleles. The summary cache version changes
 when this retained relation changes; incompatible cached summaries are rebuilt.
 
-QC owns the complete paginated `Variant details` table. Its selection is shared
+QC owns the paginated `Variant details` table. Its allele selection is shared
 with this tab, with a visible filter description, reset and return link. The
-TSV download always contains the complete unfiltered P/LP set.
-QC also exports `pathogenic_clinvar_support.csv` with one row per allele, gene
-and calling strategy, including long-read-only alleles. It includes the raw
-support counts and the ortholog profile used by Basic Filtering. The nearest
+table's allele annotations and aggregate support fields refer to the original
+observations. The complete TSV and `pathogenic_clinvar_support.csv` always
+contain the unfiltered P/LP set including long-read-only alleles. The separate
+selected CSV download contains only passing allele–gene–strategy rows and
+records the selected thresholds and view in the filename. Both evidence exports
+retain the original support values. The complete CSV includes the raw
+support counts, resolved allele-level gnomAD status and the ortholog profile
+used by Basic Filtering. The nearest
 raw indel across SNV supporters includes
 its ortholog and zero-based half-open target interval (an insertion is a boundary).
 This uncapped minimum distance and the maximum passing radius across supporters

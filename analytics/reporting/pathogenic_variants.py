@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import html
+import base64
+import csv
+import gzip
+import io
 import json
 from pathlib import Path
 from urllib.parse import quote
@@ -13,6 +17,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 from analytics.analyses.pathogenic_variants import PathogenicVariantAnalysis
+from analytics.analyses.basic_filtering import LONG_READ_STRATEGY, UNION_LABEL
+from analytics.derivations.support import INDEL_CLEARANCE_MAX_BP
+from analytics.derivations.taxonomy import HUMAN_LINEAGE
 from analytics.vep.consequences import display_consequence_group
 from .components import (
     compact_figure,
@@ -32,7 +39,7 @@ from .variant_profile import group_consequence_counts
 MAX_VISIBLE_SUPPORT_POINTS = 250
 
 
-def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> list[str]:
+def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis, evidence: pd.DataFrame) -> list[str]:
     """Embed only the compact P/LP cohort; filtering never reads candidate archives."""
     memberships = {}
     for row in analysis.condition_memberships.itertuples(index=False):
@@ -45,7 +52,6 @@ def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> li
             "key": row["variant_key"],
             "type": "snv" if row["event_type"] == "snv" else "indel",
             "strategies": sorted({s.strip() for s in row["strategies"].split(",") if s.strip()}),
-            "support": row["support_ortholog_max"],
             "stars": str(row["clinvar_review_stars"]),
             "conditions": memberships.get(row["variant_key"], []),
         })
@@ -56,9 +62,16 @@ def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> li
             "strategies": sorted({s.strip() for s in row["strategies"].split(",") if s.strip()}),
             "group": display_consequence_group(row["consequence"]),
         })
+    calls = [[row.variant_key, str(row.gene_id), row.strategy,
+              [[int(value) for value in bucket.split(":")] for bucket in row.ortholog_support_profile.split(";")]]
+             for row in evidence.itertuples(index=False)]
+    csv_rows = list(csv.reader(io.StringIO(evidence.to_csv(index=False))))
+    export = base64.b64encode(gzip.compress(json.dumps(csv_rows, separators=(",", ":")).encode(), mtime=0)).decode()
     config = {
         "variants": variants, "contexts": contexts,
-        "support": dataframe_records(analysis.support_rows),
+        "calls": calls, "export": export,
+        "excludedStrategy": LONG_READ_STRATEGY, "unionLabel": UNION_LABEL,
+        "lineage": [name for _, name in HUMAN_LINEAGE],
         "background": dataframe_records(analysis.condition_counts),
         "strategies": [{"key": s, "label": strategy_label(s)} for s in sorted(
             {s for row in variants for s in row["strategies"]}, key=strategy_label)],
@@ -67,18 +80,17 @@ def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> li
         "consequenceColors": CONSEQUENCE_GROUP_COLORS,
     }
     payload = json.dumps(config, ensure_ascii=False, allow_nan=False, separators=(",", ":")).replace("</", "<\\/")
-    script = Path(__file__).with_suffix(".js").read_text()
+    script = Path(__file__).with_name("support_filters.js").read_text() + "\n" + Path(__file__).with_suffix(".js").read_text()
+    lineage_options = "".join(f'<option value="{depth}">{name}</option>' for depth, (_, name) in enumerate(HUMAN_LINEAGE))
     return ["""
     <h2>Pathogenic ClinVar Hits</h2>
     <div class="analysis-controls" id="pathogenic-controls">
-      <label>View<select data-role="view"><option value="strategy">By strategy</option><option value="union">All strategies · Union</option></select></label>
+      <label>View<select data-role="view"><option value="strategy">Compare all strategies</option><option value="union">""" + UNION_LABEL + """</option></select></label>
       <label>Variant type<select data-role="type"><option value="all">SNV + INDEL</option><option value="snv">SNV</option><option value="indel">INDEL</option></select></label>
-      <div id="pathogenic-union-filters" hidden>
-        <label><input type="checkbox" data-role="ortholog-enabled" checked> Minimum supporting orthologs</label>
-        <input type="number" data-role="ortholog-min" aria-label="Minimum supporting orthologs" min="1" step="1" value="6">
-        <label><input type="checkbox" data-role="strategy-enabled" checked> Minimum supporting strategies</label>
-        <input type="number" data-role="strategy-min" aria-label="Minimum supporting strategies" min="1" step="1" value="2">
-      </div>
+      <label>Minimum supporting orthologs<input type="number" data-role="ortholog-min" min="0" step="1" value="0"></label>
+      <label>Minimum supporting strategies<input type="number" data-role="strategy-min" min="0" step="1" value="0"></label>
+      <label>Taxonomy<select data-role="taxonomy">""" + lineage_options + """</select></label>
+      <label>SNV indel exclusion radius (bp)<input type="number" data-role="radius" min="0" max=""" + f'"{INDEL_CLEARANCE_MAX_BP}"' + """ step="1" value="0"></label>
     </div>
     <p id="pathogenic-selection" role="status" aria-live="polite"></p>
     <div class="pathogenic-actions"><button type="button" data-pathogenic-reset>Reset filters</button>
@@ -86,7 +98,7 @@ def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> li
     <div class="metric-grid" id="pathogenic-metrics"></div>
     <h3>ClinVar review stars</h3><div id="pathogenic-stars" class="analysis-plot"></div>
     <h3>Molecular effect</h3><div id="pathogenic-consequences" class="analysis-plot"></div>
-    <h3>Supporting orthologs among P/LP hits</h3><p>SNVs only.</p>
+    <h3>Supporting orthologs among P/LP hits</h3><p>SNVs only, using the surviving supporters.</p>
     <div id="pathogenic-support" class="analysis-plot"></div>
     <h3>Associated conditions</h3>
     <div class="analysis-controls" id="pathogenic-condition-controls">
@@ -99,8 +111,7 @@ def build_pathogenic_variant_sections(analysis: PathogenicVariantAnalysis) -> li
     <div id="pathogenic-conditions-plot" class="analysis-plot"></div>
     <style>
       #pathogenic-controls {grid-template-columns: minmax(180px,240px) minmax(180px,240px) minmax(260px,400px);max-width:1000px}
-      #pathogenic-union-filters:not([hidden]) {display:grid;grid-template-columns:1fr 72px;gap:8px;align-items:center}
-      #pathogenic-union-filters input[type=number] {width:60px;padding:6px;border:1px solid #cbd2d9;border-radius:4px}
+      #pathogenic-controls input[type=number] {width:72px;padding:6px;border:1px solid #cbd2d9;border-radius:4px}
       .pathogenic-actions {display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
       .pathogenic-actions button {padding:7px 12px;border:1px solid #cbd2d9;border-radius:4px;background:white;cursor:pointer}
       #pathogenic-condition-controls input {padding:7px;max-width:100%;box-sizing:border-box}
@@ -116,7 +127,9 @@ def build_pathogenic_qc_sections(analysis: PathogenicVariantAnalysis) -> list[st
         '<p id="pathogenic-qc-selection" role="status" aria-live="polite">All P/LP alleles</p>',
         '<div class="pathogenic-actions"><button type="button" id="pathogenic-edit-filters">Edit filters in Pathogenic ClinVar Hits</button><button type="button" data-pathogenic-reset>Reset filters</button></div>',
         f'<p><a download href="../derived/{quote(analysis.variants_path.name)}">Download complete P/LP TSV (all variants, unfiltered)</a></p>',
-        '<p><a download href="../derived/pathogenic_clinvar_support.csv">Download complete P/LP evidence CSV (one row per allele, gene and strategy)</a></p>',
+        '<p><a download href="../derived/pathogenic_clinvar_support.csv">Download complete P/LP evidence CSV (all strategies, no filters)</a></p>',
+        '<div class="pathogenic-actions"><button type="button" id="pathogenic-export-selection">Download selected P/LP evidence CSV</button><span id="pathogenic-export-status" role="status" aria-live="polite"></span></div>',
+        '<p>The selected CSV contains only passing allele–gene–strategy rows. The table shows original allele-level annotations and support summaries for the selected alleles.</p>',
         pathogenic_variant_table_html(analysis.variants),
     ]
 

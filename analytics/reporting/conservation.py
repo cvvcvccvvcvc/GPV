@@ -350,7 +350,8 @@ def clinvar_association_view(
         "continuousDetail": dataframe_records(validation.distributions),
     }
     payload_json = json.dumps(payload, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
-    model_script = Path(__file__).with_name("clinical_models.js").read_text()
+    model_script = (Path(__file__).with_name("support_filters.js").read_text()
+                    + "\n" + Path(__file__).with_name("clinical_models.js").read_text())
     controls_script = Path(__file__).with_name("clinical_selection.js").read_text()
     return f"""
     <div class="analysis-controls" id="{view_id}-controls">

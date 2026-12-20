@@ -14,6 +14,7 @@ import pandas as pd
 
 from analytics.io.artifacts import path_metadata, write_json_atomic
 from genomics.variants import normalize_chrom, variant_type
+from .basic_filtering import LONG_READ_STRATEGY
 from .clinvar_validation import clinvar_label, info_value
 
 CONDITION_COLUMNS = [
@@ -188,11 +189,12 @@ def compare_condition_distributions(
     # Union keeps the original eligible-gene background, regardless of UI filters.
     eligible_gene_ids_by_strategy = {
         **eligible_gene_ids_by_strategy,
-        "union": set().union(*eligible_gene_ids_by_strategy.values()),
+        "union": set().union(*(genes for strategy, genes in eligible_gene_ids_by_strategy.items()
+                               if strategy != LONG_READ_STRATEGY)),
     }
     candidate = pd.concat([
         candidate,
-        candidate.drop_duplicates("variant_key").assign(strategy="union"),
+        candidate[candidate.strategy.ne(LONG_READ_STRATEGY)].drop_duplicates("variant_key").assign(strategy="union"),
     ], ignore_index=True)
     global_all = global_counts.groupby(["condition_key", "condition"], as_index=False)[
         "variant_count"

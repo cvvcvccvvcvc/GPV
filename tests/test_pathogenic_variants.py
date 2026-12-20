@@ -166,7 +166,8 @@ def test_pathogenic_analysis_builds_condition_backgrounds_and_unique_snv_support
     assert "phylop100way" not in analysis.variants
     exported = pd.read_csv(analysis.variants_path, sep="\t", compression="gzip")
     assert len(exported) == 2
-    rendered = "".join(build_pathogenic_variant_sections(analysis))
+    evidence = support_rows.assign(ortholog_support_profile=support_rows.alt_support_ortholog_count.map(lambda count: f"0:500:{count}"))
+    rendered = "".join(build_pathogenic_variant_sections(analysis, evidence))
     assert "Pathogenic ClinVar Hits" in rendered
     assert 'class="analysis-note"' not in rendered
     assert "OFFLINE SMOKE" not in rendered
@@ -184,9 +185,11 @@ def test_pathogenic_analysis_builds_condition_backgrounds_and_unique_snv_support
     assert "Supporting orthologs among P/LP hits" in rendered
     assert "SNV support rows plotted" not in rendered
     assert "phyloP100way" not in rendered
-    assert 'value="6"' in rendered
-    assert 'value="2"' in rendered
-    assert "All strategies · Union" in rendered
+    assert 'data-role="taxonomy"' in rendered
+    assert 'data-role="radius"' in rendered
+    assert "Union (excluding minimap2 map-ont)" in rendered
+    assert "no filters" in qc
+    assert "Download selected P/LP evidence CSV" in qc
     from analytics.reporting.document import render_html
 
     (tmp_path / "pathogenic_smoke.html").write_text(
@@ -195,7 +198,7 @@ def test_pathogenic_analysis_builds_condition_backgrounds_and_unique_snv_support
                 (
                     "pathogenic-clinvar-hits",
                     "Pathogenic ClinVar Hits",
-                    build_pathogenic_variant_sections(analysis),
+                    build_pathogenic_variant_sections(analysis, evidence),
                 ),
                 ("qc", "QC", build_pathogenic_qc_sections(analysis)),
             ]
@@ -313,43 +316,43 @@ def test_pathogenic_conditions_offer_all_requested_sort_orders() -> None:
 
 
 def test_browser_cohort_boundaries_union_contexts_and_fixed_background() -> None:
-    """Exercise the actual client calculation, including the two independent filters."""
+    """The selected CSV and plots retain the identical passing allele/gene/strategy rows."""
     import json
     import subprocess
 
-    script = Path('analytics/reporting/pathogenic_variants.js').read_text()
+    script = (Path('analytics/reporting/support_filters.js').read_text() + "\n"
+              + Path('analytics/reporting/pathogenic_variants.js').read_text())
     assertions = r'''
-    const variants = [
-      ['a', 5, ['s1'], 'snv'], ['b', 6, ['s1'], 'indel'],
-      ['c', 5, ['s1','s2'], 'snv'], ['d', 6, ['s1','s2'], 'snv'],
-      ['e', 7, ['s1','s2'], 'snv'], ['f', null, ['s1','s2'], 'snv'],
-    ].map(([key,support,strategies,type]) => ({key,support,strategies,type,stars:'2',
+    const variants = ['a','b','c','d','e','f','g'].map(key => ({key,type:key==='b'?'indel':'snv',stars:'2',
       conditions:key==='d' ? [{key:'C1',name:'Disease'}] : []}));
-    const config = {variants, strategies:[{key:'s1'},{key:'s2'}], starOrder:['2'],
-      contexts:[
-        {key:'d',gene:'g1',group:'Missense',strategies:['s1','s2']},
-        {key:'d',gene:'g2',group:'Intronic',strategies:['s2']},
-      ], support:[
-        {variant_key:'d',gene_id:'g1',strategy:'s1',alt_support_ortholog_count:6},
-        {variant_key:'d',gene_id:'g1',strategy:'s2',alt_support_ortholog_count:2},
-      ], background:[{strategy:'union',cohort:'target',variant_type:'all',condition_key:'C1',
+    const calls = [
+      ['a','g1','s1',[[2,10,6]]],
+      ['b','g1','s1',[[2,0,6]]],
+      ['c','g1','s1',[[2,10,6]]], ['c','g1','s2',[[2,10,2]]],
+      ['d','g1','s1',[[2,10,6]]], ['d','g1','s2',[[2,10,6]]], ['d','g2','s2',[[2,10,2]]],
+      ['e','g1','s1',[[2,10,7]]], ['e','g2','s2',[[2,10,7]]],
+      ['f','g1','long',[[2,10,7]]],
+      ['g','g1','s1',[[2,0,6],[1,10,6]]], ['g','g1','s2',[[2,10,6]]],
+    ];
+    const config = {variants,calls,excludedStrategy:'long',strategies:[{key:'s1'},{key:'s2'},{key:'long'}], starOrder:['2'],
+      contexts:[{key:'d',gene:'g1',group:'Missense'},{key:'d',gene:'g2',group:'Intronic'}],
+      background:[{strategy:'union',cohort:'target',variant_type:'all',condition_key:'C1',
         condition:'Disease',variant_count:4,total_variant_count:10}]};
-    const state={view:'union',type:'all',orthologEnabled:false,orthologMin:6,strategyEnabled:false,strategyMin:2};
+    const state={view:'union',type:'all',orthologMin:0,strategyMin:0,depth:0,radius:0};
     const keys=s => PathogenicView.select(config,s).map(r=>r.key);
-    const both={...state,orthologEnabled:true,strategyEnabled:true};
+    const both={...state,orthologMin:6,strategyMin:2,depth:2,radius:5};
     const summary=PathogenicView.summarize(config,both);
     const conditions=PathogenicView.conditions(config,both,'s1','target');
+    const csv=PathogenicView.selectedCsv([['variant_key','gene_id','strategy','condition'],
+      ...calls.map(([key,gene,strategy])=>[key,gene,strategy,'a,b"c'])], summary.variants);
     console.log(JSON.stringify({
-      all:keys(state),ortholog:keys({...state,orthologEnabled:true}),
-      strategies:keys({...state,strategyEnabled:true}),both:keys(both),
-      byStrategy:keys({...both,view:'strategy'}),
-      higher:keys({...both,orthologMin:7}),empty:keys({...both,strategyMin:3}),
-      indel:keys({...state,type:'indel'}),
-      stars:summary.stars.get('union').get('2'),
-      consequences:[...summary.consequences.get('union')],
+      all:keys(state),ortho:keys({...state,orthologMin:6}),both:keys(both),
+      loose:keys({...both,radius:0}),byStrategy:keys({...both,view:'strategy'}),
+      indel:keys({...state,type:'indel',depth:2,radius:500}),
+      stars:summary.stars.get('union').get('2'),consequences:[...summary.consequences.get('union')],
       support:[...summary.support.get('union').values()].map(r=>r.alt_support_ortholog_count),
       conditionTotal:conditions.total,conditionCount:conditions.observed.get('C1').count,
-      backgroundTotal:conditions.background.get('C1').total,
+      backgroundTotal:conditions.background.get('C1').total,csv
     }));
     '''
     completed = subprocess.run(
@@ -357,12 +360,16 @@ def test_browser_cohort_boundaries_union_contexts_and_fixed_background() -> None
         check=True, text=True, capture_output=True,
     )
     result = json.loads(completed.stdout)
+    import csv
+    import io
+
+    assert list(csv.reader(io.StringIO(result.pop('csv')))) == [
+        ['variant_key','gene_id','strategy','condition'], ['d','g1','s1','a,b"c'], ['d','g1','s2','a,b"c']]
     assert result == {
-        'all': ['a','b','c','d','e','f'], 'ortholog': ['b','d','e'],
-        'strategies': ['c','d','e','f'], 'both': ['d','e'],
-        'byStrategy': ['a','b','c','d','e','f'], 'higher': ['e'], 'empty': [],
-        'indel': ['b'], 'stars': 2, 'consequences': [['Missense',1],['Intronic',1]],
-        'support': [6], 'conditionTotal': 2, 'conditionCount': 1, 'backgroundTotal': 10,
+        'all': ['a','b','c','d','e','g'], 'ortho': ['a','b','c','d','e','g'],
+        'both': ['d'], 'loose': ['d','g'], 'byStrategy': ['a','b','c','d','e','f','g'],
+        'indel': ['b'], 'stars': 1, 'consequences': [['Missense',1]], 'support': [6],
+        'conditionTotal': 1, 'conditionCount': 1, 'backgroundTotal': 10,
     }
 
 
@@ -423,11 +430,12 @@ def test_pathogenic_filtered_report_smoke(tmp_path: Path) -> None:
     content = render_html([
         ('pathogenic-clinvar-hits','Pathogenic ClinVar Hits',[
             '<p>Demo · 5 synthetic genes, 6 P/LP alleles.</p>',
-            *build_pathogenic_variant_sections(analysis)]),
+            *build_pathogenic_variant_sections(analysis, pd.DataFrame(support).assign(
+                ortholog_support_profile=lambda frame: frame.alt_support_ortholog_count.map(lambda count: f"0:500:{count}")))]),
         ('qc','QC',build_pathogenic_qc_sections(analysis)),
     ])
     config = json.loads(re.search(r'<script type="application/json" id="pathogenic-data">(.*?)</script>',content,re.S)[1])
     assert len(config['variants']) == 6
     assert len(config['contexts']) == 7
-    assert len([r for r in config['variants'] if r['support']>=6 and len(r['strategies'])>=2]) == 3
+    assert len(config['calls']) == len(support)
     (reports/'pathogenic_smoke.html').write_text(content)
