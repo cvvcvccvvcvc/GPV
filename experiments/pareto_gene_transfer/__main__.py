@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import ExitStack
 import multiprocessing
+import os
+import shutil
+from tempfile import TemporaryDirectory
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +18,7 @@ import duckdb
 
 from analytics.io.artifacts import write_json_atomic
 from analytics.io.duckdb import (
-    available_cpu_count, configure_duckdb_memory, _memory_limit_setting, _parse_memory_setting,
+    LOCAL_SCRATCH_ENV, available_cpu_count, configure_duckdb_memory, _memory_limit_setting, _parse_memory_setting,
 )
 from .counts import GeneCounts, process_block
 from .evaluation import evaluate
@@ -29,6 +33,8 @@ def main() -> None:
     parser.add_argument("--retention-target", type=float, default=0.8)
     parser.add_argument("--limit-blocks", type=int, help="Smoke check only; restrict the number of genomic blocks")
     parser.add_argument("--workers", type=int, default=1, help="Independent genomic-block workers")
+    parser.add_argument("--local-scratch", type=Path, help="Node-local base directory for temporary DuckDB files")
+    parser.add_argument("--duckdb-temp-limit-gb", type=int, help="DuckDB spill limit in GiB per worker")
     args = parser.parse_args()
     if not 1 <= args.workers <= available_cpu_count():
         parser.error("--workers must fit within the allocated CPU count")
@@ -36,7 +42,27 @@ def main() -> None:
         parser.error("--limit-blocks must be positive")
     if not 0 < args.retention_target <= 1:
         parser.error("--retention-target must lie in (0, 1]")
+    if args.duckdb_temp_limit_gb is not None and args.duckdb_temp_limit_gb < 1:
+        parser.error("--duckdb-temp-limit-gb must be positive")
+    if args.duckdb_temp_limit_gb is not None:
+        os.environ["GAPH_DUCKDB_TEMP_LIMIT"] = f"{args.duckdb_temp_limit_gb}GiB"
+    with ExitStack() as stack:
+        if args.local_scratch is not None:
+            scratch = args.local_scratch.resolve(strict=True)
+            free = shutil.disk_usage(scratch).free
+            if args.duckdb_temp_limit_gb is not None:
+                required = args.workers * args.duckdb_temp_limit_gb * 1024**3
+                if free < required:
+                    raise ValueError(f"Insufficient local scratch: {free / 1024**3:.1f} GiB free, "
+                                     f"{required / 1024**3:.1f} GiB of configured spill limits")
+            private = stack.enter_context(TemporaryDirectory(prefix="gaph-pareto-", dir=scratch))
+            os.environ[LOCAL_SCRATCH_ENV] = private
+            stack.callback(os.environ.pop, LOCAL_SCRATCH_ENV, None)
+            print(f"Node-local DuckDB scratch: {private} ({free / 1024**3:.1f} GiB free)", flush=True)
+        run(args)
 
+
+def run(args: argparse.Namespace) -> None:
     started = time.monotonic()
     inputs = load_inputs(args.prepared_dataset, tuple(args.batch))
     blocks = inputs.blocks[:args.limit_blocks]
@@ -111,6 +137,8 @@ def main() -> None:
         "processed_blocks": processed, "reused_blocks": reused,
         "block_workers": args.workers, "duckdb_threads_per_worker": threads,
         "duckdb_memory_per_worker": per_worker_memory, "duckdb_memory": memory,
+        "duckdb_local_scratch": args.local_scratch is not None,
+        "duckdb_temp_limit_gb_per_worker": args.duckdb_temp_limit_gb,
     }
     write_json_atomic(output / "tables" / "summary.json", summary)
     write_json_atomic(output / "performance.json", performance)

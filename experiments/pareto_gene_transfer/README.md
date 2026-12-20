@@ -24,7 +24,8 @@ bash experiments/pareto_gene_transfer/slurm/submit.sh \
   "$(git rev-parse HEAD)" --retention-target 0.8 --workers 8
 ```
 
-Resource overrides are `GAPH_PARETO_CPUS`, `GAPH_PARETO_MEMORY` and `GAPH_PARETO_TIME`.
+Resource overrides are `GAPH_PARETO_CPUS`, `GAPH_PARETO_MEMORY`, `GAPH_PARETO_TIME` and an optional `GAPH_PARETO_NODELIST`.
+On nodes with verified local space, `--local-scratch /tmp --duckdb-temp-limit-gb 24` puts temporary DuckDB spills in a private node-local directory and caps each worker at 24 GiB. The free-space check covers the combined configured spill limits. Checkpoints and tables remain in the output directory.
 Genomic blocks are independent; `--workers` partitions the allocated CPUs and DuckDB memory among processes. Use a separate output directory and `--limit-blocks 1` for a smoke run; its manifest marks the result as partial. Retrying the identical run reuses completed checkpoints. Source evidence stays immutable. No provider requests or pipeline computation occur.
 
 Results are `tables/global_grid.tsv.gz`, `tables/gene_transfer.tsv`, `tables/summary.json`, `performance.json` and `manifest.json`. Losses in the table are proportions; multiply by 100 for percentage points. `figures.py` renders the completed tables locally with Matplotlib and the standard library.

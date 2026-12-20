@@ -22,7 +22,11 @@ git -C "$project_root" fetch origin main
   echo 'Experiment checkout must be clean' >&2; exit 1;
 }
 mkdir -p "$outdir"
-sbatch --parsable --job-name=pareto_gene_transfer \
+node_options=()
+if [[ -n "${GAPH_PARETO_NODELIST:-}" ]]; then
+  node_options+=(--nodelist="$GAPH_PARETO_NODELIST")
+fi
+sbatch --parsable --job-name=pareto_gene_transfer "${node_options[@]}" \
   --partition=main --cpus-per-task="${GAPH_PARETO_CPUS:-16}" \
   --mem="${GAPH_PARETO_MEMORY:-96G}" --time="${GAPH_PARETO_TIME:-08:00:00}" \
   --output="$outdir/slurm-%j.out" --error="$outdir/slurm-%j.err" \

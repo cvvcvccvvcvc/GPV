@@ -135,6 +135,20 @@ def test_duckdb_memory_uses_half_the_slurm_allocation(
     assert 1000 * 1024**2 <= observed <= 1050 * 1024**2
 
 
+def test_worker_duckdb_memory_respects_explicit_allocation_and_spill_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    monkeypatch.setenv(DUCKDB_MEMORY_LIMIT_ENV, "4GiB")
+    monkeypatch.setenv("GAPH_DUCKDB_TEMP_LIMIT", "24GiB")
+    with duckdb.connect() as connection:
+        diagnostics = configure_duckdb_memory(connection, thread_count=2, memory_limit="512MiB")
+        spill_limit = connection.execute("SELECT current_setting('max_temp_directory_size')").fetchone()[0]
+    assert diagnostics["memory_limit_source"] == "worker_allocation"
+    assert 500 * 1024**2 <= _parse_memory_setting(diagnostics["memory_limit"]) <= 520 * 1024**2
+    assert 23 * 1024**3 <= _parse_memory_setting(spill_limit) <= 25 * 1024**3
+
+
 def test_strategy_masks_preserve_gene_context_and_union_global_alleles(tmp_path: Path) -> None:
     path = tmp_path / "variant_annotations.tsv.gz"
     pd.DataFrame(

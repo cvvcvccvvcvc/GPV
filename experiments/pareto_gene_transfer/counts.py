@@ -16,8 +16,7 @@ from analytics.analyses.joint_filters import (
     signature_offsets,
 )
 from analytics.derivations.taxonomy import HUMAN_LINEAGE
-from analytics.io.duckdb import set_duckdb_temp_directory
-from analytics.io.variant_source import sql_string
+from analytics.io.duckdb import configure_duckdb_memory, set_duckdb_temp_directory
 from .inputs import Block, prepare_calls
 
 
@@ -171,7 +170,7 @@ def process_block(block: Block, strategies: tuple[str, ...], checkpoint: Path,
     with duckdb.connect() as connection:
         connection.execute(f"SET threads={threads}")
         connection.execute("SET preserve_insertion_order=false")
-        connection.execute(f"SET memory_limit={sql_string(memory_limit)}")
+        configure_duckdb_memory(connection, threads, memory_limit=memory_limit)
         set_duckdb_temp_directory(connection, temp_dir)
         prepare_calls(connection, block, strategies)
         result = GeneCounts(len(strategies))

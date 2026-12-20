@@ -44,9 +44,12 @@ def set_duckdb_temp_directory(connection, path: Path) -> None:
     connection.execute(f"SET temp_directory={sql_string(path)}")
 
 
-def configure_duckdb_memory(connection, thread_count: int) -> dict[str, object]:
+def configure_duckdb_memory(connection, thread_count: int, *, memory_limit: str | None = None) -> dict[str, object]:
     override = os.environ.get(DUCKDB_MEMORY_LIMIT_ENV, "").strip()
-    if override:
+    if memory_limit is not None:
+        requested = memory_limit
+        source = "worker_allocation"
+    elif override:
         requested = override
         source = DUCKDB_MEMORY_LIMIT_ENV
     else:
