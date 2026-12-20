@@ -30,3 +30,9 @@ Genomic blocks are independent; `--workers` partitions the allocated CPUs and Du
 Results are `tables/global_grid.tsv.gz`, `tables/gene_transfer.tsv`, `tables/summary.json`, `performance.json` and `manifest.json`. Losses in the table are proportions; multiply by 100 for percentage points. `figures.py` renders the completed tables locally with Matplotlib and the standard library.
 
 For multiple compatible batches, repeat `--batch` in the Python command; the Slurm wrapper accepts additional CLI arguments. Run the focused `tests/test_pareto_gene_transfer.py` and the existing Basic Filtering and prepared-dataset checks before submitting a changed implementation.
+
+## Completed pilot
+
+Batch `batch_001` of `all39_grch38_c4a3c290` (prepared source `3ae22f3d88319fa8bd340757`) was evaluated at revision `6637d65` by ITMO job 13480 with 10 block workers. The immutable result directory is `$GAPH_ROOT/experiments/pareto_gene_transfer/batch_001_pilot_6637d65`. All 213 blocks completed in 315.9 s of analysis (6 min 3 s Slurm wall time). The cohort contained 490 target genes and 17,379,324 distinct primary-Union SNVs.
+
+At the 80% minimum cohort retention, the selected rule restricted supporting orthologs to Euarchontoglires with no extra numeric thresholds. It retained 80.43% of candidates with 18.79% gnomAD overlap (18.01% unfiltered). All 490 leave-one-gene-out selections returned this rule, but only 252 genes (51.4%) met the retention target. A transferred rule was locally nondominated in 146 genes; the median and 90th-percentile local overlap losses were 0.30 and 1.32 percentage points. These are pilot-cohort results; use the complete tables and manifest for further analysis.
