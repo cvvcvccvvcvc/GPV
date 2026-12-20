@@ -216,8 +216,8 @@ def preserve_prepared_dataset(source_root: Path, destination: Path, profile_path
     return destination
 
 
-def load_prepared_dataset(directory: Path):
-    """Reopen the same verified SourceRun objects, with no archive transport."""
+def load_prepared_dataset(directory: Path, *, run_ids: tuple[str, ...] | None = None):
+    """Reopen verified sources, optionally selecting named batches of the dataset."""
     from analytics.io.archive_sources import load_prepared_source
 
     directory = directory.resolve(strict=True)
@@ -235,6 +235,12 @@ def load_prepared_dataset(directory: Path):
         raise ValueError("Prepared dataset membership differs from preparation profile")
     if {member.name for member in (directory / "batches").iterdir()} != {entry["run_id"] for entry in entries}:
         raise ValueError("Prepared dataset members differ from its manifest")
+    selected = None if run_ids is None else set(run_ids)
+    if selected is not None and (
+        not selected or len(selected) != len(run_ids)
+        or selected - {entry["run_id"] for entry in entries}
+    ):
+        raise ValueError("Prepared dataset selection must identify distinct existing batches")
     snapshot_id = manifest["gnomad_supplement"]
     selected_snapshots = _option_values(command, "--gnomad-reannotation")
     if selected_snapshots != [] and (len(selected_snapshots) != 1 or Path(selected_snapshots[0]).stem != snapshot_id):
@@ -249,6 +255,8 @@ def load_prepared_dataset(directory: Path):
     sources = []
     for entry in entries:
         run_id = entry["run_id"]
+        if selected is not None and run_id not in selected:
+            continue
         pack = directory / "batches" / run_id
         if pack.resolve() != pack:
             raise ValueError(f"Unsafe prepared dataset member: {pack}")

@@ -188,6 +188,11 @@ def test_archive_source_releases_only_its_restore_and_preserves_scientific_ident
     permanent_sources, supplement = load_prepared_dataset(permanent)
     assert supplement is None
     assert [s.source_id for s in permanent_sources] == [s.source_id for s in prepared_many]
+    selected, selected_supplement = load_prepared_dataset(permanent, run_ids=("batch_002",))
+    assert selected_supplement == supplement
+    assert [s.source_id for s in selected] == [prepared_many[1].source_id]
+    with pytest.raises(ValueError, match="selection"):
+        load_prepared_dataset(permanent, run_ids=("nonexistent",))
     permanent_result = aggregate_variant_groups(resolve_variant_aggregation_source(
         [s.variant_annotations_source for s in permanent_sources]), threads=1)
     assert permanent_result.masks == summaries[1].masks

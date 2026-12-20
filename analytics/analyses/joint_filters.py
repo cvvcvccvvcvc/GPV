@@ -56,7 +56,7 @@ class JointFilterGrid:
             for strategy, kind, context, consequence, status, signature, weight in rows:
                 key = (kind, signature)
                 if key != previous:
-                    peak, offsets = _signature_offsets(signature, kind == "snv", len(self.axes[1]))
+                    peak, offsets = signature_offsets(signature, kind == "snv", len(self.axes[1]))
                     self.max_orthologs = max(self.max_orthologs, peak)
                     previous = key
                 self._add_counts((strategy, kind, context, consequence), status, offsets, int(weight))
@@ -81,7 +81,7 @@ class JointFilterGrid:
         return {"axes": axes, "cohorts": cohorts}
 
 
-def _signature_offsets(signature, is_snv, strategy_slots):
+def signature_offsets(signature, is_snv, strategy_slots):
     # A signature maps to the same threshold bins in every cohort and gnomAD status.
     radii = CLEARANCE_THRESHOLDS if is_snv else (0,)
     if "/" not in signature and "|" not in signature:

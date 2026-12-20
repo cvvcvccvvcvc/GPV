@@ -153,6 +153,10 @@ python -m analytics.io.prepared_dataset \
   --producer-commit "$PREPARATION_COMMIT"
 ```
 
+The prepared-dataset Python loader may also select explicit batch IDs while keeping
+manifest membership and selected receipt verification. This supports standalone
+experiments on the same immutable dataset.
+
 The command verifies each receipt and publishes the manifest atomically.
 Interrupted publication keeps hardlinks in a `.partial` directory for retry.
 It reuses the existing files, including materialized supplement observations.
